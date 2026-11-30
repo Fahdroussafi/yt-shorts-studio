@@ -29,6 +29,8 @@ export default function ReelMakerPage() {
   const [hookPacing, setHookPacing] = useState(true);
   const [introLocation, setIntroLocation] = useState('');
   const [introHeadline, setIntroHeadline] = useState('');
+  const [highlightsText, setHighlightsText] = useState('');
+  const [scrapedSpecs, setScrapedSpecs] = useState('');
   const [outroCta, setOutroCta] = useState('');
   const [musicTrack, setMusicTrack] = useState(null); // { path, name }
   const [uploadingMusic, setUploadingMusic] = useState(false);
@@ -77,10 +79,15 @@ export default function ReelMakerPage() {
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       setScrapedUrls(data.images || []);
       setScrapedTitle(data.title || 'Airbnb Listing');
+      setScrapedSpecs(data.specs || '');
       if (data.title) setTitle(data.title);
+      if (data.intro_location) setIntroLocation(data.intro_location);
+      if (data.intro_headline) setIntroHeadline(data.intro_headline);
+      if (Array.isArray(data.highlights)) setHighlightsText(data.highlights.join('\n'));
+      if (data.outro_cta) setOutroCta(data.outro_cta);
       const initial = new Set((data.images || []).slice(0, 12));
       setSelectedScraped(initial);
-      showToast(`Found ${data.images.length} listing photos!`, 'success');
+      showToast(`Scraped ${data.images.length} photos + luxury property highlights!`, 'success');
     } catch (err) {
       showToast(`Scrape failed: ${err.message}`, 'error');
     } finally {
@@ -201,6 +208,7 @@ export default function ReelMakerPage() {
           hook_pacing: hookPacing,
           intro_location: introLocation.trim(),
           intro_headline: introHeadline.trim(),
+          highlights: highlightsText.split('\n').map((s) => s.trim()).filter(Boolean).slice(0, 5),
           outro_cta: outroCta.trim()
         })
       });
@@ -605,6 +613,24 @@ export default function ReelMakerPage() {
             />
             <span>Fast 3-shot hook -&gt; slow pans</span>
           </label>
+        </div>
+
+        <div className="space-y-1">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <label className="text-[11px] font-mono uppercase text-slate-400">
+              Floating Highlight Pills (1 per line — auto-filled from Airbnb space info)
+            </label>
+            {scrapedSpecs && (
+              <span className="text-[10px] font-mono text-cyan-300/80 truncate max-w-md">{scrapedSpecs}</span>
+            )}
+          </div>
+          <textarea
+            rows={2}
+            value={highlightsText}
+            onChange={(e) => setHighlightsText(e.target.value)}
+            placeholder={'10 Guests • 5 Private Suites\nPrivate Heated Pool & Hot Tub\nTraditional Hammam & Garden\nOptional Private Chef'}
+            className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white font-mono leading-relaxed"
+          />
         </div>
 
         <div className="flex items-center justify-between flex-wrap gap-3 pt-2">

@@ -2274,15 +2274,91 @@ class ReelRenderRequest(BaseModel):
     hook_pacing: bool = True
     intro_location: Optional[str] = ""
     intro_headline: Optional[str] = ""
+    highlights: Optional[List[str]] = None
     outro_cta: Optional[str] = ""
+
+
+def _extract_airbnb_space_summary(html: str, title: str) -> dict:
+    """Extracts specs, location, and clean 'About this space' text from Airbnb HTML."""
+    import html as _html
+
+    specs_m = re.search(r'<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']+)', html, re.I)
+    specs = _html.unescape(specs_m.group(1).strip()) if specs_m else ""
+
+    tw_m = re.search(r'<meta[^>]+name=["\']twitter:title["\'][^>]+content=["\']([^"\']+)', html, re.I)
+    tw_title = _html.unescape(tw_m.group(1).strip()) if tw_m else ""
+
+    cap_m = re.search(r'"personCapacity":\s*(\d+)', html)
+    capacity = int(cap_m.group(1)) if cap_m else None
+
+    # Extract "htmlText" sections from Airbnb deferred SSR payload
+    sections = []
+    seen_sec = set()
+    for raw in re.findall(r'"htmlText":"((?:\\.|[^"\\]){20,2500})"', html):
+        try:
+            decoded = json.loads(f'"{raw}"')
+        except Exception:
+            decoded = raw.replace("\\n", "\n")
+        clean = re.sub(r"<[^>]+>", " ", decoded)
+        clean = _html.unescape(re.sub(r"\s+", " ", clean)).strip()
+        low = clean.lower()
+        if not clean or "service animals" in low or "emotional support animal" in low or "check out our" in low:
+            continue
+        if clean not in seen_sec:
+            seen_sec.add(clean)
+            sections.append(clean)
+
+    # Fallback meta description if no htmlText matched
+    if not sections:
+        desc_m = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)', html, re.I)
+        if desc_m:
+            sections.append(_html.unescape(desc_m.group(1).strip()))
+
+    full_text = "\n".join(sections)[:2400]
+
+    # Heuristic fallback values (zero-API reliable baseline)
+    loc_label = ""
+    loc_m = re.search(r'in\s+([^,-]+),\s*[^,-]+,\s*([^-]+?)\s*-\s*Airbnb', tw_title, re.I)
+    if loc_m:
+        loc_label = f"{loc_m.group(1).strip()}, {loc_m.group(2).strip()}"
+    elif specs:
+        hm = re.search(r'in\s+([^·]+)', specs, re.I)
+        if hm:
+            loc_label = hm.group(1).strip()
+
+    beds_m = re.search(r'(\d+\s+bedrooms?)', specs, re.I)
+    baths_m = re.search(r'(\d+\s+baths?)', specs, re.I)
+    hl_fallback = []
+    if capacity and beds_m:
+        hl_fallback.append(f"Up to {capacity} Guests • {beds_m.group(1).title()}")
+    elif beds_m:
+        hl_fallback.append(f"{beds_m.group(1).title()} • {baths_m.group(1).title()}" if baths_m else beds_m.group(1).title())
+    low_all = full_text.lower()
+    if "heated" in low_all and "pool" in low_all:
+        hl_fallback.append("Private Heated Pool & Hot Tub" if "hot tub" in low_all else "Private Heated Pool")
+    elif "pool" in low_all:
+        hl_fallback.append("Private Swimming Pool & Garden" if "garden" in low_all else "Private Swimming Pool")
+    if "hammam" in low_all:
+        hl_fallback.append("Traditional Hammam & Spa")
+    if "chef" in low_all:
+        hl_fallback.append("Optional Private Chef & Concierge")
+
+    return {
+        "specs": specs,
+        "location_guess": loc_label[:32] or "Luxury Stay",
+        "headline_guess": re.sub(r"\s*[–-]\s*.*$", "", title)[:34] or "Private Luxury Villa",
+        "highlights_fallback": hl_fallback[:4],
+        "about_text": full_text,
+    }
 
 
 @app.post("/api/reel/scrape-airbnb")
 async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(require_admin_user)):
-    """Scrapes high-res listing photos from an Airbnb room URL."""
+    """Scrapes high-res listing photos + space details from an Airbnb room URL."""
     import requests as _req
     from urllib.parse import urlparse
 
+    paths = get_user_paths(user)
     raw_url = (req.url or "").strip()
     parsed = urlparse(raw_url)
     if parsed.scheme not in ("http", "https") or "airbnb." not in (parsed.netloc or "").lower():
@@ -2311,14 +2387,12 @@ async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(re
 
     seen = set()
     images = []
-    # Exact listing photos first
     pat_room = rf"https://a0\.muscache\.com/im/pictures/(?:hosting|miso)/Hosting-{room_id}/original/[^\"'\s<>\\?]+"
     for u in re.findall(pat_room, html):
         if u not in seen:
             seen.add(u)
             images.append(u)
 
-    # Fallback if Airbnb used legacy /im/pictures/<uuid>.jpg paths
     if not images:
         for u in re.findall(r"https://a0\.muscache\.com/im/pictures/[0-9a-f-]{20,}\.(?:jpe?g|png|webp)", html, re.I):
             if u not in seen:
@@ -2330,7 +2404,52 @@ async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(re
 
     title_m = re.search(r"<title[^>]*>([^<]+)</title>", html, re.I)
     title = re.sub(r"\s*[-–|]\s*Airbnb.*$", "", title_m.group(1).strip()) if title_m else f"Airbnb {room_id}"
-    return {"ok": True, "room_id": room_id, "title": title[:80], "images": images[:40]}
+
+    info = _extract_airbnb_space_summary(html, title)
+    intro_location = info["location_guess"]
+    intro_headline = info["headline_guess"]
+    highlights = info["highlights_fallback"]
+    outro_cta = "Book Your Stay • Link in Bio"
+
+    # Distill key luxury selling points cleanly with Groq LPU if available
+    if info["about_text"] or info["specs"]:
+        try:
+            from gemini_generator import get_groq_key, generate_with_groq_lpu
+            g_key = get_groq_key(paths["key_file"], allow_fallback=True)
+            if g_key:
+                prompt = (
+                    "Extract ONLY the best, cleanest luxury Reel text overlays from this Airbnb listing. "
+                    "Skip boring rules (tourist tax, groceries, 48h notice, legal disclaimers).\n"
+                    f"TITLE: {title}\nSPECS: {info['specs']}\nLOCATION: {intro_location}\nDETAILS:\n{info['about_text']}\n\n"
+                    'Respond ONLY with JSON: {"intro_location":"SHORT UPPERCASE CITY/COUNTRY <= 24 chars",'
+                    '"intro_headline":"Clean luxury title 3-5 words <= 32 chars",'
+                    '"highlights":["3 to 4 ultra-clean highlight pills, each <= 32 chars, e.g. 10 Guests • 5 Private Suites, Heated Pool & Hammam, Optional Private Chef"],'
+                    '"outro_cta":"Short luxury booking CTA <= 30 chars"}'
+                )
+                g_res = await asyncio.to_thread(generate_with_groq_lpu, prompt, g_key)
+                if isinstance(g_res, dict):
+                    intro_location = (g_res.get("intro_location") or intro_location).strip()[:28]
+                    intro_headline = (g_res.get("intro_headline") or intro_headline).strip()[:34]
+                    if isinstance(g_res.get("highlights"), list):
+                        cleaned_hl = [str(x).strip()[:36] for x in g_res["highlights"] if str(x).strip()][:4]
+                        if cleaned_hl:
+                            highlights = cleaned_hl
+                    outro_cta = (g_res.get("outro_cta") or outro_cta).strip()[:34]
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "room_id": room_id,
+        "title": title[:80],
+        "images": images[:40],
+        "specs": info["specs"],
+        "about_text": info["about_text"],
+        "intro_location": intro_location,
+        "intro_headline": intro_headline,
+        "highlights": highlights,
+        "outro_cta": outro_cta,
+    }
 
 
 @app.post("/api/reel/upload-image")
@@ -2574,6 +2693,18 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                         pass
             return ImageFont.load_default()
 
+        def _fit_font(draw_obj, txt: str, start_sz: int, max_w: int, bold: bool = False):
+            sz = start_sz
+            while sz >= 16:
+                f = _load_font(sz, bold=bold)
+                bb = draw_obj.textbbox((0, 0), txt, font=f)
+                if (bb[2] - bb[0]) <= max_w:
+                    return f, bb[2] - bb[0], bb[3] - bb[1]
+                sz -= 2
+            f = _load_font(16, bold=bold)
+            bb = draw_obj.textbbox((0, 0), txt, font=f)
+            return f, bb[2] - bb[0], bb[3] - bb[1]
+
         next_in_idx = len(local_imgs)
 
         # 1. Minimalist Luxury Intro Overlay (first ~2.6s)
@@ -2584,28 +2715,25 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             draw = ImageDraw.Draw(ov)
             cy = int(H * 0.48)
-            band_h = 240 if (intro_loc and intro_head) else 150
+            box_w = int(W * 0.84)
+            band_h = 230 if (intro_loc and intro_head) else 145
             draw.rounded_rectangle(
-                [(int(W * 0.08), cy - band_h // 2), (int(W * 0.92), cy + band_h // 2)],
+                [((W - box_w) // 2, cy - band_h // 2), ((W + box_w) // 2, cy + band_h // 2)],
                 radius=24,
-                fill=(10, 10, 14, 125),
-                outline=(245, 230, 200, 90),
+                fill=(10, 10, 14, 130),
+                outline=(245, 230, 200, 95),
                 width=2,
             )
             if intro_loc:
-                f_loc = _load_font(26 if W < H else 30, bold=True)
-                loc_txt = "  ".join(list(intro_loc.upper()[:28]))
-                bb = draw.textbbox((0, 0), loc_txt, font=f_loc)
-                tw = bb[2] - bb[0]
-                ly = cy - 68 if intro_head else cy - 16
+                loc_txt = "  ".join(list(intro_loc.upper()[:24]))
+                f_loc, tw, _ = _fit_font(draw, loc_txt, 26 if W < H else 30, box_w - 60, bold=True)
+                ly = cy - 66 if intro_head else cy - 16
                 draw.text(((W - tw) // 2, ly), loc_txt, font=f_loc, fill=(245, 224, 180, 245))
                 if intro_head:
-                    draw.line([(W // 2 - 65, cy - 24), (W // 2 + 65, cy - 24)], fill=(245, 224, 180, 170), width=2)
+                    draw.line([(W // 2 - 65, cy - 22), (W // 2 + 65, cy - 22)], fill=(245, 224, 180, 170), width=2)
             if intro_head:
-                f_head = _load_font(54 if W < H else 62, bold=False)
                 h_txt = intro_head[:34]
-                bb = draw.textbbox((0, 0), h_txt, font=f_head)
-                tw = bb[2] - bb[0]
+                f_head, tw, _ = _fit_font(draw, h_txt, 54 if W < H else 62, box_w - 60, bold=False)
                 hy = cy - 2 if intro_loc else cy - 28
                 draw.text(((W - tw) // 2 + 2, hy + 2), h_txt, font=f_head, fill=(0, 0, 0, 160))
                 draw.text(((W - tw) // 2, hy), h_txt, font=f_head, fill=(255, 255, 255, 255))
@@ -2620,23 +2748,62 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             last_label = "[v_in]"
             next_in_idx += 1
 
-        # 2. Optional Outro CTA Overlay (last ~2.2s)
+        # 2. Clean Floating Luxury Highlight Pills across middle scenes
+        raw_hl = [str(h).strip()[:38] for h in (req.highlights or []) if str(h).strip()][:5]
+        mid_start = 2.9 if (intro_loc or intro_head) else 0.7
+        mid_end = (total_dur - 2.6) if ((req.outro_cta or "").strip() and total_dur >= 3.2) else (total_dur - 0.9)
+        if raw_hl and (mid_end - mid_start) >= 1.5:
+            slot_w = (mid_end - mid_start) / len(raw_hl)
+            pill_dur = round(min(2.6, max(1.3, slot_w * 0.85)), 2)
+            for hi, htxt in enumerate(raw_hl):
+                st_h = round(mid_start + hi * slot_w, 2)
+                if st_h + 0.9 > mid_end:
+                    break
+                ov_path = os.path.join(tmp_dir, f"hl_{hi}.png")
+                ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                draw = ImageDraw.Draw(ov)
+                f_hl, tw, th = _fit_font(draw, htxt, 32 if W < H else 36, int(W * 0.78), bold=True)
+                px, py = 36, 20
+                dot_gap = 28
+                box_w_p = tw + px * 2 + dot_gap
+                x0 = (W - box_w_p) // 2
+                y0 = int(H * 0.79) - th // 2 - py
+                draw.rounded_rectangle(
+                    [(x0, y0), (x0 + box_w_p, y0 + th + py * 2)],
+                    radius=34,
+                    fill=(12, 12, 18, 165),
+                    outline=(245, 224, 180, 140),
+                    width=2,
+                )
+                # Subtle champagne accent dot
+                dcx, dcy = x0 + px + 6, y0 + py + th // 2
+                draw.ellipse([(dcx - 6, dcy - 6), (dcx + 6, dcy + 6)], fill=(245, 215, 145, 245))
+                draw.text((x0 + px + dot_gap, y0 + py - 3), htxt, font=f_hl, fill=(255, 255, 255, 250))
+                ov.save(ov_path)
+
+                inputs.extend(["-loop", "1", "-t", f"{pill_dur:.2f}", "-i", ov_path])
+                filters.append(
+                    f"[{next_in_idx}:v]format=rgba,fade=t=in:st=0:d=0.3:alpha=1,fade=t=out:st={max(0.3, pill_dur - 0.35):.2f}:d=0.35:alpha=1,setpts=PTS+{st_h}/TB[ovh_{hi}];"
+                    f"{last_label}[ovh_{hi}]overlay=0:0:enable='between(t,{st_h},{round(st_h + pill_dur, 2)})':eof_action=pass[vh_{hi}]"
+                )
+                last_label = f"[vh_{hi}]"
+                next_in_idx += 1
+
+        # 3. Optional Outro CTA Overlay (last ~2.2s)
         outro_txt = (req.outro_cta or "").strip()
         if outro_txt and total_dur >= 2.8:
             ov_path = os.path.join(tmp_dir, "outro_overlay.png")
             ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             draw = ImageDraw.Draw(ov)
-            f_cta = _load_font(36 if W < H else 42, bold=True)
             cta = outro_txt[:42]
-            bb = draw.textbbox((0, 0), cta, font=f_cta)
-            tw, th = bb[2] - bb[0], bb[3] - bb[1]
+            f_cta, tw, th = _fit_font(draw, cta, 36 if W < H else 42, int(W * 0.80), bold=True)
             px, py = 46, 26
             x0, y0 = (W - tw) // 2 - px, int(H * 0.78) - th // 2 - py
             draw.rounded_rectangle(
                 [(x0, y0), (x0 + tw + px * 2, y0 + th + py * 2)],
                 radius=40,
-                fill=(10, 10, 14, 175),
-                outline=(245, 224, 180, 180),
+                fill=(10, 10, 14, 180),
+                outline=(245, 224, 180, 190),
                 width=2,
             )
             draw.text(((W - tw) // 2, y0 + py - 4), cta, font=f_cta, fill=(255, 255, 255, 255))
