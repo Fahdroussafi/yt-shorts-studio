@@ -2396,22 +2396,23 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
         PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, silent)...")
 
         bw, bh = (480, 270) if W > H else (270, 480)
+        zw, zh = W * 2, H * 2
         inputs = []
         filters = []
         for i, p in enumerate(local_imgs):
-            # Single-frame input: zoompan generates exact `frames` (d=frames), NOT frames * loop_frames
+            # Single-frame input + 2x pre-scale before zoompan eliminates 1px integer rounding shake
             inputs.extend(["-i", p])
             if fit_mode == "fill_crop":
                 filters.append(
-                    f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
-                    f"zoompan=z='min(zoom+0.001,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
+                    f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
+                    f"zoompan=z='1+0.06*(on/{frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
                 )
             else:
                 filters.append(
-                    f"[{i}:v]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:2,scale={W}:{H}:flags=bilinear,setsar=1[bg{i}];"
-                    f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[fg{i}];"
+                    f"[{i}:v]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:2,scale={zw}:{zh}:flags=bilinear,setsar=1[bg{i}];"
+                    f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=decrease,setsar=1[fg{i}];"
                     f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,"
-                    f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
+                    f"zoompan=z='1+0.05*(on/{frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
                 )
 
         concat_in = "".join(f"[v{i}]" for i in range(len(local_imgs)))
