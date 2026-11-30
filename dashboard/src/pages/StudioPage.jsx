@@ -14,6 +14,7 @@ export default function StudioPage() {
     studioComment, setStudioComment,
     visualMode, setVisualMode,
     studioSearchTags, setStudioSearchTags,
+    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip,
     isProducing, seriesTasks, handleStartProduction,
     taskStatus, generatingIdea, autoGenerateAndFillStudio,
     videos, setPreviewVideo, handleDeleteVideo, usage
