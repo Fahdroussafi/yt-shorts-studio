@@ -2409,7 +2409,7 @@ async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(re
     intro_location = info["location_guess"]
     intro_headline = info["headline_guess"]
     highlights = info["highlights_fallback"]
-    outro_cta = "Book Your Stay • Link in Bio"
+    outro_cta = "DM for Dates & Rates"
 
     # Distill key luxury selling points cleanly with Groq LPU if available
     if info["about_text"] or info["specs"]:
@@ -2424,7 +2424,7 @@ async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(re
                     'Respond ONLY with JSON: {"intro_location":"SHORT UPPERCASE CITY/COUNTRY <= 24 chars",'
                     '"intro_headline":"Clean luxury title 3-5 words <= 32 chars",'
                     '"highlights":["3 to 4 ultra-clean highlight pills, each <= 32 chars, e.g. 10 Guests • 5 Private Suites, Heated Pool & Hammam, Optional Private Chef"],'
-                    '"outro_cta":"Short luxury booking CTA <= 30 chars"}'
+                    '"outro_cta":"Direct booking CTA <= 28 chars, e.g. Book Your Stay • DM Us"}'
                 )
                 g_res = await asyncio.to_thread(generate_with_groq_lpu, prompt, g_key)
                 if isinstance(g_res, dict):
