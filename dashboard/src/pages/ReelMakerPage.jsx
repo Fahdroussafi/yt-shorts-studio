@@ -36,7 +36,7 @@ export default function ReelMakerPage() {
     if (!taskId || !rendering) return;
     const timer = setInterval(async () => {
       try {
-        const res = await authFetch(`/api/tasks/${taskId}`);
+        const res = await authFetch(`/api/produce/status/${taskId}`);
         if (!res.ok) return;
         const data = await res.json();
         setTaskState(data);
