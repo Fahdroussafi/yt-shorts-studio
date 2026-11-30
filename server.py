@@ -2586,7 +2586,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                 if move in (3, 5):
                     zw, zh = W * 2, H * 2
                     z_expr = f"1+0.07*(on/{frames})" if move == 3 else f"1.07-0.07*(on/{frames})"
-                    transitions.append("dissolve" if move == 3 else "fade")
+                    transitions.append("fade")
                     filters.append(
                         f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
                         f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps},"
