@@ -2386,43 +2386,74 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
         if not local_imgs:
             raise RuntimeError("No valid photos found to render.")
 
+        from PIL import Image, ImageOps
         sec = max(1.0, min(5.0, float(req.sec_per_photo or 2.0)))
         fps = 30
+        fade_dur = min(0.35, round(sec * 0.25, 2)) if len(local_imgs) > 1 else 0.0
         frames = max(30, int(round(sec * fps)))
         W, H = (1920, 1080) if req.aspect == "16:9" else (1080, 1920)
         fit_mode = req.fit_mode if req.fit_mode in ("blur_fit", "fill_crop") else "blur_fit"
 
         PRODUCTION_TASKS[task_id]["progress"] = 40
-        PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, silent)...")
+        PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, crossfade + smooth zoom)...")
 
         bw, bh = (480, 270) if W > H else (270, 480)
-        zw, zh = W * 2, H * 2
+        max_fw, max_fh = (W - 96, H - 96) if W > H else (W - 72, H - 180)
         inputs = []
         filters = []
         for i, p in enumerate(local_imgs):
-            # Single-frame input + 2x pre-scale before zoompan eliminates 1px integer rounding shake
+            # Normalize EXIF orientation and read dimensions for aspect-exact supersampled zoompan
+            with Image.open(p) as im:
+                im_rot = ImageOps.exif_transpose(im)
+                if im_rot is not im:
+                    im_rot.convert("RGB").save(p, quality=95)
+                    ow, oh = im_rot.size
+                else:
+                    ow, oh = im.size
+
             inputs.extend(["-i", p])
+            zoom_expr = f"1+0.05*(on/{frames})" if i % 2 == 0 else f"1.05-0.05*(on/{frames})"
+
             if fit_mode == "fill_crop":
+                zw, zh = W * 3, H * 3
                 filters.append(
                     f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
-                    f"zoompan=z='1+0.06*(on/{frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
+                    f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps},"
+                    f"eq=contrast=1.05:saturation=1.08,format=yuv420p,setsar=1,settb=AVTB[v{i}]"
                 )
             else:
+                scale_fit = min(max_fw / max(1, ow), max_fh / max(1, oh))
+                fw = max(2, int(round(ow * scale_fit)) & ~1)
+                fh = max(2, int(round(oh * scale_fit)) & ~1)
+                zw, zh = fw * 3, fh * 3
                 filters.append(
-                    f"[{i}:v]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:2,scale={zw}:{zh}:flags=bilinear,setsar=1[bg{i}];"
-                    f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=decrease,setsar=1[fg{i}];"
-                    f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,"
-                    f"zoompan=z='1+0.05*(on/{frames})':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
+                    f"[{i}:v]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
+                    f"boxblur=8:2,eq=brightness=-0.22:saturation=1.1,scale={W}:{H}:flags=bilinear,setsar=1,"
+                    f"loop=loop=-1:size=1:start=0[bg{i}];"
+                    f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
+                    f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={fw}x{fh}:fps={fps},"
+                    f"eq=contrast=1.05:saturation=1.08,pad={fw+6}:{fh+6}:3:3:white@0.22[fg{i}];"
+                    f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                 )
 
-        concat_in = "".join(f"[v{i}]" for i in range(len(local_imgs)))
+        if len(local_imgs) == 1:
+            last_label = "[v0]"
+        else:
+            prev_label = "[v0]"
+            for i in range(1, len(local_imgs)):
+                offset = round(i * (sec - fade_dur), 3)
+                out_lbl = f"[xf{i}]" if i < len(local_imgs) - 1 else "[vxf]"
+                filters.append(f"{prev_label}[v{i}]xfade=transition=fade:duration={fade_dur}:offset={offset}{out_lbl}")
+                prev_label = out_lbl
+            last_label = "[vxf]"
+
         if req.demo_watermark:
             filters.append(
-                f"{concat_in}concat=n={len(local_imgs)}:v=1:a=0,"
-                f"drawtext=text='DEMO PREVIEW':fontsize=54:fontcolor=white@0.45:x=(w-text_w)/2:y=h-180:shadowcolor=black@0.6:shadowx=2:shadowy=2[vout]"
+                f"{last_label}drawtext=text='DEMO PREVIEW':fontsize=54:fontcolor=white@0.45:x=(w-text_w)/2:y=h-180:shadowcolor=black@0.6:shadowx=2:shadowy=2[vout]"
             )
+            map_label = "[vout]"
         else:
-            filters.append(f"{concat_in}concat=n={len(local_imgs)}:v=1:a=0[vout]")
+            map_label = last_label
 
         reel_id = sanitize_short_id(f"REEL_{int(time.time())}")
         target_dir = os.path.join(paths["videos_dir"], reel_id)
@@ -2433,7 +2464,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             FFMPEG, "-y",
             *inputs,
             "-filter_complex", ";".join(filters),
-            "-map", "[vout]",
+            "-map", map_label,
             "-map_metadata", "-1",
             "-c:v", "libx264",
             "-preset", "veryfast",
