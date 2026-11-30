@@ -2261,16 +2261,17 @@ async def start_produce(req: ProduceRequest, background_tasks: BackgroundTasks, 
     cleaned_video_id = sanitize_short_id(req.video_id)
     req.video_id = cleaned_video_id
 
-    from idea_bank import collect_channel_titles, find_duplicate_concept
-    existing_items = collect_channel_titles(paths["user_dir"], exclude_video_id=cleaned_video_id)
-    # Exclude history_ entries at render gate so re-generating/tweaking in Studio only blocks against actual channel/vault shorts
-    channel_shorts = [it for it in existing_items if not str(it.get("id", "")).startswith("history_")]
-    dup = find_duplicate_concept(req.title, req.script_text[:220], channel_shorts)
-    if dup:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Duplicate concept blocked: too close to {dup['id'].upper()} \"{dup['title']}\" ({dup['score']}% match: {', '.join(dup['matched'])}). Change the title/hook or generate a fresh idea.",
-        )
+    if not (req.custom_clips or []):
+        from idea_bank import collect_channel_titles, find_duplicate_concept
+        existing_items = collect_channel_titles(paths["user_dir"], exclude_video_id=cleaned_video_id)
+        # Exclude history_ entries at render gate so re-generating/tweaking in Studio only blocks against actual channel/vault shorts
+        channel_shorts = [it for it in existing_items if not str(it.get("id", "")).startswith("history_")]
+        dup = find_duplicate_concept(req.title, req.script_text[:220], channel_shorts)
+        if dup:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Duplicate concept blocked: too close to {dup['id'].upper()} \"{dup['title']}\" ({dup['score']}% match: {', '.join(dup['matched'])}). Change the title/hook or generate a fresh idea.",
+            )
 
     task_id = f"task_{cleaned_video_id}_{int(time.time())}"
     PRODUCTION_TASKS[task_id] = {
