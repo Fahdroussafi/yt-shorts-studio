@@ -2526,6 +2526,54 @@ async def start_reel_render(req: ReelRenderRequest, background_tasks: Background
     return {"ok": True, "task_id": task_id}
 
 
+class ReelZipRequest(BaseModel):
+    items: List[str]
+    title: Optional[str] = "airbnb_photos"
+
+
+@app.post("/api/reel/download-zip")
+async def download_reel_photos_zip(req: ReelZipRequest, user: dict = Depends(require_admin_user)):
+    """Packages selected scraped/uploaded reel photos into a single downloadable ZIP."""
+    import io
+    import zipfile
+    import requests as _req
+
+    if not req.items:
+        raise HTTPException(status_code=400, detail="No photos selected.")
+
+    paths = get_user_paths(user)
+    img_root = os.path.realpath(os.path.join(paths["user_dir"], "reel_images"))
+
+    def _build_zip():
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for idx, item in enumerate((req.items or [])[:40]):
+                s = (item or "").strip()
+                if not s:
+                    continue
+                if s.startswith("https://a0.muscache.com/"):
+                    resp = _req.get(s, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+                    if resp.ok and resp.content:
+                        ext = os.path.splitext(s.split("?")[0])[1].lower()
+                        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+                            ext = ".jpg"
+                        zf.writestr(f"{idx + 1:02d}_photo{ext}", resp.content)
+                else:
+                    cand = os.path.realpath(os.path.join(img_root, os.path.basename(s)))
+                    if cand.startswith(img_root + os.sep) and os.path.isfile(cand):
+                        zf.write(cand, arcname=f"{idx + 1:02d}_{os.path.basename(cand)}")
+        buf.seek(0)
+        return buf
+
+    buf = await asyncio.to_thread(_build_zip)
+    safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", (req.title or "photos"))[:40] or "photos"
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}.zip"'},
+    )
+
+
 @app.post("/api/produce")
 async def start_produce(req: ProduceRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_auth)):
     """Triggers end-to-end motion short production in background (User Scoped)."""

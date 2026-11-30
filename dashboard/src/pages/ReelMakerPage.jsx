@@ -28,6 +28,7 @@ export default function ReelMakerPage() {
   const [demoWatermark, setDemoWatermark] = useState(false);
 
   const [rendering, setRendering] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
   const [taskId, setTaskId] = useState(null);
   const [taskState, setTaskState] = useState(null);
   const [finishedVideoId, setFinishedVideoId] = useState(null);
@@ -181,6 +182,36 @@ export default function ReelMakerPage() {
     }
   };
 
+  const handleDownloadPhotosZip = async (itemsToZip, zipTitle) => {
+    if (!itemsToZip?.length) return;
+    setDownloadingZip(true);
+    try {
+      const res = await authFetch('/api/reel/download-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: itemsToZip, title: zipTitle || title || 'photos' })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(zipTitle || title || 'photos').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40) || 'photos'}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(`Downloaded ${itemsToZip.length} photo(s) as ZIP!`, 'success');
+    } catch (err) {
+      showToast(`ZIP download failed: ${err.message}`, 'error');
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
   const totalSec = (reelItems.length * secPerPhoto).toFixed(1);
   const videoStreamUrl = finishedVideoId ? `/api/videos/${finishedVideoId}/stream?token=${encodeURIComponent(authToken || '')}` : null;
 
@@ -252,6 +283,15 @@ export default function ReelMakerPage() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => handleDownloadPhotosZip(scrapedUrls.filter((u) => selectedScraped.has(u)), scrapedTitle)}
+                  disabled={!selectedScraped.size || downloadingZip}
+                  className="px-3 py-1 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 disabled:opacity-40 text-cyan-200 text-xs font-bold inline-flex items-center space-x-1"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{downloadingZip ? 'Zipping...' : 'Download ZIP'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={addSelectedToReel}
                   disabled={!selectedScraped.size}
                   className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold"
@@ -319,13 +359,24 @@ export default function ReelMakerPage() {
           </div>
           <div className="flex items-center space-x-2">
             {reelItems.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setReelItems([])}
-                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-950/50 border border-slate-700 text-xs text-slate-300 hover:text-red-300"
-              >
-                Clear
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={downloadingZip}
+                  onClick={() => handleDownloadPhotosZip(reelItems.map((x) => x.itemValue), title)}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 disabled:opacity-40 text-cyan-200 text-xs font-bold inline-flex items-center space-x-1.5 transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{downloadingZip ? 'Zipping...' : `Download Photos (${reelItems.length})`}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReelItems([])}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-red-950/50 border border-slate-700 text-xs text-slate-300 hover:text-red-300"
+                >
+                  Clear
+                </button>
+              </>
             )}
             <label className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg bg-violet-600/20 hover:bg-violet-600/30 border border-violet-500/40 text-violet-200 text-xs font-bold cursor-pointer transition">
               <Upload className="w-3.5 h-3.5" />
