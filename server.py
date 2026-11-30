@@ -2254,6 +2254,239 @@ async def upload_custom_clip(req: Request, x_filename: Optional[str] = Header(No
     return {"ok": True, "clip_path": stored_name, "filename": orig_name, "size_mb": round(len(raw) / (1024 * 1024), 2)}
 
 
+class AirbnbScrapeRequest(BaseModel):
+    url: str
+
+
+class ReelRenderRequest(BaseModel):
+    title: Optional[str] = "Airbnb Property Reel"
+    items: List[str]
+    sec_per_photo: float = 2.0
+    aspect: str = "9:16"
+    fit_mode: str = "blur_fit"
+    demo_watermark: bool = False
+
+
+@app.post("/api/reel/scrape-airbnb")
+async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(require_auth)):
+    """Scrapes high-res listing photos from an Airbnb room URL."""
+    import requests as _req
+    from urllib.parse import urlparse
+
+    raw_url = (req.url or "").strip()
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ("http", "https") or "airbnb." not in (parsed.netloc or "").lower():
+        raise HTTPException(status_code=400, detail="Enter a valid Airbnb listing URL (https://www.airbnb.com/rooms/...)")
+    m = re.search(r"/rooms/(\d+)", parsed.path or "")
+    if not m:
+        raise HTTPException(status_code=400, detail="Could not find room ID (/rooms/<id>) in Airbnb URL.")
+    room_id = m.group(1)
+
+    def _fetch():
+        r = _req.get(
+            f"https://www.airbnb.com/rooms/{room_id}?modal=PHOTO_TOUR_SCROLLABLE",
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            timeout=15,
+        )
+        r.raise_for_status()
+        return r.text
+
+    try:
+        html = await asyncio.to_thread(_fetch)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch Airbnb listing: {e}")
+
+    seen = set()
+    images = []
+    # Exact listing photos first
+    pat_room = rf"https://a0\.muscache\.com/im/pictures/(?:hosting|miso)/Hosting-{room_id}/original/[^\"'\s<>\\?]+"
+    for u in re.findall(pat_room, html):
+        if u not in seen:
+            seen.add(u)
+            images.append(u)
+
+    # Fallback if Airbnb used legacy /im/pictures/<uuid>.jpg paths
+    if not images:
+        for u in re.findall(r"https://a0\.muscache\.com/im/pictures/[0-9a-f-]{20,}\.(?:jpe?g|png|webp)", html, re.I):
+            if u not in seen:
+                seen.add(u)
+                images.append(u)
+
+    if not images:
+        raise HTTPException(status_code=404, detail="No listing photos found on this Airbnb page.")
+
+    title_m = re.search(r"<title[^>]*>([^<]+)</title>", html, re.I)
+    title = re.sub(r"\s*[-–|]\s*Airbnb.*$", "", title_m.group(1).strip()) if title_m else f"Airbnb {room_id}"
+    return {"ok": True, "room_id": room_id, "title": title[:80], "images": images[:40]}
+
+
+@app.post("/api/reel/upload-image")
+async def upload_reel_image(req: Request, x_filename: Optional[str] = Header(None), user: dict = Depends(require_auth)):
+    """Uploads a local photo for the silent Photo Reel Maker."""
+    import uuid
+    paths = get_user_paths(user)
+    raw = await req.body()
+    if not raw or len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Image must be non-empty and <= 20 MB.")
+    orig_name = os.path.basename((x_filename or "photo.jpg").strip())
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        ext = ".jpg"
+    safe_base = re.sub(r"[^a-zA-Z0-9_-]", "_", os.path.splitext(orig_name)[0])[:40] or "photo"
+    stored_name = f"{uuid.uuid4().hex[:8]}_{safe_base}{ext}"
+    img_dir = os.path.join(paths["user_dir"], "reel_images")
+    os.makedirs(img_dir, exist_ok=True)
+    dst = os.path.join(img_dir, stored_name)
+    with open(dst, "wb") as f:
+        f.write(raw)
+    return {"ok": True, "image_path": stored_name, "filename": orig_name, "size_kb": round(len(raw) / 1024, 1)}
+
+
+async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: dict):
+    import shutil
+    import subprocess
+    import requests as _req
+    from produce_motion_short import FFMPEG
+
+    tmp_dir = os.path.join(paths["user_dir"], "reel_tmp", task_id)
+    os.makedirs(tmp_dir, exist_ok=True)
+    try:
+        PRODUCTION_TASKS[task_id]["status"] = "processing"
+        PRODUCTION_TASKS[task_id]["progress"] = 10
+        PRODUCTION_TASKS[task_id]["log"].append(f"[1/3] Preparing {len(req.items)} photo(s)...")
+
+        img_root = os.path.realpath(os.path.join(paths["user_dir"], "reel_images"))
+        local_imgs = []
+        for idx, item in enumerate((req.items or [])[:30]):
+            s = (item or "").strip()
+            if not s:
+                continue
+            if s.startswith("https://a0.muscache.com/"):
+                dst = os.path.join(tmp_dir, f"img_{idx:02d}.jpg")
+                def _dl(u=s, d=dst):
+                    resp = _req.get(u, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+                    resp.raise_for_status()
+                    with open(d, "wb") as f:
+                        f.write(resp.content)
+                await asyncio.to_thread(_dl)
+                local_imgs.append(dst)
+            else:
+                cand = os.path.realpath(os.path.join(img_root, os.path.basename(s)))
+                if cand.startswith(img_root + os.sep) and os.path.isfile(cand):
+                    local_imgs.append(cand)
+
+        if not local_imgs:
+            raise RuntimeError("No valid photos found to render.")
+
+        sec = max(1.0, min(5.0, float(req.sec_per_photo or 2.0)))
+        fps = 30
+        frames = max(30, int(round(sec * fps)))
+        W, H = (1920, 1080) if req.aspect == "16:9" else (1080, 1920)
+        fit_mode = req.fit_mode if req.fit_mode in ("blur_fit", "fill_crop") else "blur_fit"
+
+        PRODUCTION_TASKS[task_id]["progress"] = 40
+        PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, silent)...")
+
+        inputs = []
+        filters = []
+        for i, p in enumerate(local_imgs):
+            inputs.extend(["-loop", "1", "-t", f"{sec:.2f}", "-i", p])
+            if fit_mode == "fill_crop":
+                filters.append(
+                    f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
+                    f"zoompan=z='min(zoom+0.001,1.10)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
+                )
+            else:
+                filters.append(
+                    f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=22:2,setsar=1[bg{i}];"
+                    f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[fg{i}];"
+                    f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,"
+                    f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
+                )
+
+        concat_in = "".join(f"[v{i}]" for i in range(len(local_imgs)))
+        if req.demo_watermark:
+            filters.append(
+                f"{concat_in}concat=n={len(local_imgs)}:v=1:a=0,"
+                f"drawtext=text='DEMO PREVIEW':fontsize=54:fontcolor=white@0.45:x=(w-text_w)/2:y=h-180:shadowcolor=black@0.6:shadowx=2:shadowy=2[vout]"
+            )
+        else:
+            filters.append(f"{concat_in}concat=n={len(local_imgs)}:v=1:a=0[vout]")
+
+        reel_id = sanitize_short_id(f"REEL_{int(time.time())}")
+        target_dir = os.path.join(paths["videos_dir"], reel_id)
+        os.makedirs(target_dir, exist_ok=True)
+        out_mp4 = os.path.join(target_dir, "final.mp4")
+
+        cmd = [
+            FFMPEG, "-y",
+            *inputs,
+            "-filter_complex", ";".join(filters),
+            "-map", "[vout]",
+            "-map_metadata", "-1",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "19",
+            "-threads", "2",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            out_mp4,
+        ]
+        res = await asyncio.to_thread(subprocess.run, cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"FFmpeg error: {(res.stderr or '')[-400:]}")
+
+        # Save thumbnail + metadata so Vault / stream endpoints work seamlessly
+        shutil.copy2(local_imgs[0], os.path.join(target_dir, "thumbnail.jpg"))
+        meta = {
+            "id": reel_id,
+            "title": (req.title or "Photo Reel").strip()[:100],
+            "description": f"Silent photo reel ({len(local_imgs)} scenes)",
+            "pinned_comment": "",
+            "created_at": time.time(),
+            "duration": round(len(local_imgs) * sec, 1),
+            "visual_mode": "photo_reel",
+        }
+        with open(os.path.join(target_dir, "metadata.json"), "w", encoding="utf-8") as mf:
+            json.dump(meta, mf, indent=2)
+
+        PRODUCTION_TASKS[task_id]["progress"] = 100
+        PRODUCTION_TASKS[task_id]["status"] = "completed"
+        PRODUCTION_TASKS[task_id]["output_file"] = out_mp4
+        PRODUCTION_TASKS[task_id]["video_id"] = reel_id
+        PRODUCTION_TASKS[task_id]["log"].append(f"[3/3] Done! Ready to preview & download ({reel_id}).")
+    except Exception as e:
+        PRODUCTION_TASKS[task_id]["status"] = "failed"
+        PRODUCTION_TASKS[task_id]["error"] = str(e)
+        PRODUCTION_TASKS[task_id]["log"].append(f"[ERROR] {e}")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@app.post("/api/reel/render")
+async def start_reel_render(req: ReelRenderRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_auth)):
+    """Renders a silent photo-reel MP4 (no voiceover, no captions) from scraped or uploaded photos."""
+    if not req.items:
+        raise HTTPException(status_code=400, detail="Add at least 1 photo first.")
+    paths = get_user_paths(user)
+    task_id = f"reel_{int(time.time())}"
+    PRODUCTION_TASKS[task_id] = {
+        "task_id": task_id,
+        "user_id": paths["user_id"],
+        "video_id": None,
+        "status": "queued",
+        "progress": 0,
+        "log": ["Queued photo reel render..."],
+        "output_file": None,
+        "error": None,
+    }
+    background_tasks.add_task(_run_photo_reel_render, task_id, req, paths)
+    return {"ok": True, "task_id": task_id}
+
+
 @app.post("/api/produce")
 async def start_produce(req: ProduceRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_auth)):
     """Triggers end-to-end motion short production in background (User Scoped)."""

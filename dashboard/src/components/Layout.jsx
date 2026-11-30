@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { 
   Film, Eye, Cpu, RefreshCw, BarChart3, Video, Sparkles, Sliders, Send, 
-  Clock, ShieldCheck, ExternalLink, ChevronRight, Radio 
+  Clock, ShieldCheck, ExternalLink, ChevronRight, Radio, Image as ImageIcon 
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import AiModal from './AiModal';
@@ -202,6 +202,11 @@ export default function Layout() {
             <NavLink to="/dispatcher" className={getNavClass}>
               <Send className="w-4 h-4 text-emerald-400" />
               <span>YouTube Dispatcher</span>
+            </NavLink>
+
+            <NavLink to="/reel-maker" className={getNavClass}>
+              <ImageIcon className="w-4 h-4 text-amber-400" />
+              <span>Photo Reel Maker</span>
             </NavLink>
           </nav>
 
