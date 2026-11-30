@@ -14,7 +14,7 @@ export default function StudioPage() {
     studioComment, setStudioComment,
     visualMode, setVisualMode,
     studioSearchTags, setStudioSearchTags,
-    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip,
+    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip, moveCustomClip,
     isProducing, seriesTasks, handleStartProduction,
     taskStatus, generatingIdea, autoGenerateAndFillStudio,
     videos, setPreviewVideo, handleDeleteVideo, usage
@@ -218,11 +218,11 @@ export default function StudioPage() {
           <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/90 space-y-2">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <span className="text-xs font-bold text-cyan-300">✨ Custom Google Flow / Veo Clips (Optional Hero Openers)</span>
-                <p className="text-[11px] text-slate-400">Upload 1–4 Veo .mp4 clips to play first; stock B-roll fills the rest.</p>
+                <span className="text-xs font-bold text-cyan-300">✨ Custom Google Flow / Veo Scenes (Combined in Order)</span>
+                <p className="text-[11px] text-slate-400">Upload your scenes in order — skips Pixabay/stock B-roll and adds your voiceover + captions.</p>
               </div>
               <label className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-bold cursor-pointer transition">
-                {uploadingCustomClip ? 'Uploading...' : '+ Upload MP4 Clips'}
+                {uploadingCustomClip ? 'Uploading...' : '+ Upload MP4 Scenes'}
                 <input
                   type="file"
                   accept="video/mp4,video/quicktime,video/webm"
@@ -241,8 +241,14 @@ export default function StudioPage() {
                 {studioCustomClips.map((c, idx) => (
                   <span key={c.path} className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-800 border border-cyan-500/30 text-xs text-slate-200 font-mono">
                     <span className="text-cyan-400 font-bold">#{idx + 1}</span>
-                    <span className="truncate max-w-[160px]">{c.name}</span>
+                    <span className="truncate max-w-[150px]">{c.name}</span>
                     <span className="text-slate-500">({c.size_mb}MB)</span>
+                    {idx > 0 && (
+                      <button type="button" onClick={() => moveCustomClip(idx, -1)} className="text-slate-400 hover:text-cyan-300 font-bold px-0.5" title="Move earlier">←</button>
+                    )}
+                    {idx < studioCustomClips.length - 1 && (
+                      <button type="button" onClick={() => moveCustomClip(idx, 1)} className="text-slate-400 hover:text-cyan-300 font-bold px-0.5" title="Move later">→</button>
+                    )}
                     <button type="button" onClick={() => removeCustomClip(c.path)} className="text-red-400 hover:text-red-300 font-bold ml-1">×</button>
                   </span>
                 ))}

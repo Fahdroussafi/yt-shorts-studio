@@ -780,7 +780,7 @@ export function AppProvider({ children }) {
   };
 
   const handleUploadCustomClips = async (fileList) => {
-    const files = Array.from(fileList || []).slice(0, 6);
+    const files = Array.from(fileList || []).slice(0, 16);
     if (!files.length) return;
     setUploadingCustomClip(true);
     try {
@@ -795,7 +795,7 @@ export function AppProvider({ children }) {
         if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
         uploaded.push({ name: data.filename, path: data.clip_path, size_mb: data.size_mb });
       }
-      setStudioCustomClips((prev) => [...prev, ...uploaded].slice(0, 8));
+      setStudioCustomClips((prev) => [...prev, ...uploaded].slice(0, 16));
       showToast(`Uploaded ${uploaded.length} custom Flow/Veo clip(s)!`, 'success');
     } catch (e) {
       showToast(`Clip upload error: ${e.message}`, 'error');
@@ -806,6 +806,16 @@ export function AppProvider({ children }) {
 
   const removeCustomClip = (clipPath) => {
     setStudioCustomClips((prev) => prev.filter((c) => c.path !== clipPath));
+  };
+
+  const moveCustomClip = (idx, dir) => {
+    setStudioCustomClips((prev) => {
+      const next = idx + dir;
+      if (next < 0 || next >= prev.length) return prev;
+      const copy = [...prev];
+      [copy[idx], copy[next]] = [copy[next], copy[idx]];
+      return copy;
+    });
   };
 
   const handleStartProduction = async () => {
@@ -1013,7 +1023,7 @@ export function AppProvider({ children }) {
     studioComment, setStudioComment,
     visualMode, setVisualMode,
     studioSearchTags, setStudioSearchTags,
-    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip,
+    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip, moveCustomClip,
     activeTaskId, taskStatus, isProducing, pendingTaskQueue, seriesTasks, handleStartProduction, handleStartGuideProduction,
     dispatchVideoId, setDispatchVideoId,
     dispatchMode, setDispatchMode,
