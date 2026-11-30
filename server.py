@@ -399,6 +399,7 @@ class ProduceRequest(BaseModel):
     search_tags: Optional[List[str]] = None
     media_urls: Optional[List[str]] = None
     hook_banner: Optional[str] = None
+    custom_clips: Optional[List[str]] = None
 
 
 class UploadRequest(BaseModel):
@@ -2070,6 +2071,15 @@ async def run_production(task_id: str, req: ProduceRequest, target_videos_dir: s
                 return paths_out
 
             resolved_media_urls = list(req.media_urls or [])
+            custom_root = os.path.realpath(os.path.join(u_dir, "custom_clips"))
+            valid_custom_clips = []
+            for cp_raw in (req.custom_clips or [])[:8]:
+                if not isinstance(cp_raw, str) or not cp_raw.strip():
+                    continue
+                cand = os.path.realpath(os.path.join(custom_root, os.path.basename(cp_raw.strip())))
+                if cand.startswith(custom_root + os.sep) and os.path.isfile(cand):
+                    valid_custom_clips.append(cand)
+
             if v_mode == "parkour_brainrot":
                 PRODUCTION_TASKS[task_id]["progress"] = 70
                 PRODUCTION_TASKS[task_id]["log"].append(
@@ -2081,15 +2091,18 @@ async def run_production(task_id: str, req: ProduceRequest, target_videos_dir: s
             elif v_mode == "split_retention":
                 niche = getattr(req, "niche", "dark_psychology") or "dark_psychology"
                 target_cuts = 4  # High quality story scenes for top half
-                timeline_queries = extract_timeline_visual_queries(
-                    script_text=clean_script,
-                    target_cuts=target_cuts,
-                    keywords_from_prompt=req.clip_keywords,
-                    niche=niche
-                )
-
-                PRODUCTION_TASKS[task_id]["log"].append(f"[3/5] Visual Mode: Split-Screen Retention. Fetching {len(timeline_queries)} timeline clips in parallel: {timeline_queries}...")
-                clip_paths = await _fetch_timeline_clips_parallel(timeline_queries, niche)
+                need_stock = max(0, target_cuts - len(valid_custom_clips))
+                stock_clips = []
+                if need_stock > 0:
+                    timeline_queries = extract_timeline_visual_queries(
+                        script_text=clean_script,
+                        target_cuts=need_stock,
+                        keywords_from_prompt=req.clip_keywords,
+                        niche=niche
+                    )
+                    PRODUCTION_TASKS[task_id]["log"].append(f"[3/5] Visual Mode: Split-Screen Retention ({len(valid_custom_clips)} custom + {len(timeline_queries)} stock)...")
+                    stock_clips = await _fetch_timeline_clips_parallel(timeline_queries, niche)
+                clip_paths = valid_custom_clips[:target_cuts] + stock_clips
                 PRODUCTION_TASKS[task_id]["progress"] = 70
                 PRODUCTION_TASKS[task_id]["log"].append("[4/5] Rendering 50/50 Split-Screen (Narrative Story on Top, Hypnotic Parkour on Bottom)...")
                 await asyncio.to_thread(render_split_retention_short, clip_paths, audio_file, ass_file, output_mp4, dur)
@@ -2107,31 +2120,39 @@ async def run_production(task_id: str, req: ProduceRequest, target_videos_dir: s
                 )
                 await asyncio.to_thread(render_news_media_short, resolved_media_urls, audio_file, ass_file, output_mp4, dur, True, False)
 
-            else:  # ShadowMind cinematic_cuts -> pure full-screen stock clips (Pixabay -> Mixkit -> Unsplash)
+            else:  # ShadowMind cinematic_cuts -> custom Flow/Veo openers + stock clips (Pixabay -> Mixkit -> Unsplash)
                 niche = getattr(req, "niche", "dark_psychology") or "dark_psychology"
                 target_cuts = max(8, min(14, round(dur / 3.0)))
-                scene_kws = list(req.clip_keywords or [])
-                if len(scene_kws) < max(4, target_cuts // 2):
-                    try:
-                        from gemini_generator import generate_scene_visual_queries
-                        key_file = os.path.join(u_dir, "groq_api_key.txt")
-                        llm_scenes = await asyncio.to_thread(generate_scene_visual_queries, clean_script, target_cuts, key_file, True)
-                        if llm_scenes:
-                            scene_kws = llm_scenes
-                    except Exception:
-                        pass
-                timeline_queries = extract_timeline_visual_queries(
-                    script_text=clean_script,
-                    target_cuts=target_cuts,
-                    keywords_from_prompt=scene_kws,
-                    niche=niche
-                )
+                need_stock = max(0, target_cuts - len(valid_custom_clips))
+                stock_clips = []
+                if need_stock > 0:
+                    scene_kws = list(req.clip_keywords or [])
+                    if len(scene_kws) < max(4, need_stock // 2):
+                        try:
+                            from gemini_generator import generate_scene_visual_queries
+                            key_file = os.path.join(u_dir, "groq_api_key.txt")
+                            llm_scenes = await asyncio.to_thread(generate_scene_visual_queries, clean_script, need_stock, key_file, True)
+                            if llm_scenes:
+                                scene_kws = llm_scenes
+                        except Exception:
+                            pass
+                    timeline_queries = extract_timeline_visual_queries(
+                        script_text=clean_script,
+                        target_cuts=need_stock,
+                        keywords_from_prompt=scene_kws,
+                        niche=niche
+                    )
+                    PRODUCTION_TASKS[task_id]["log"].append(
+                        f"[3/5] {len(valid_custom_clips)} custom Flow/Veo clip(s) + fetching {len(timeline_queries)} stock clips: {timeline_queries}..."
+                    )
+                    stock_clips = await _fetch_timeline_clips_parallel(timeline_queries, niche)
+                else:
+                    PRODUCTION_TASKS[task_id]["log"].append(f"[3/5] Using {len(valid_custom_clips)} custom Flow/Veo clips...")
 
-                PRODUCTION_TASKS[task_id]["log"].append(f"[3/5] Fetching {len(timeline_queries)} script-synchronized stock clips in parallel: {timeline_queries}...")
-                clip_paths = await _fetch_timeline_clips_parallel(timeline_queries, niche)
+                clip_paths = valid_custom_clips[:target_cuts] + stock_clips
 
                 PRODUCTION_TASKS[task_id]["progress"] = 70
-                PRODUCTION_TASKS[task_id]["log"].append(f"[4/5] Rendering 1080x1920 vertical video ({len(clip_paths)} dynamic cuts with random offsets & flips)...")
+                PRODUCTION_TASKS[task_id]["log"].append(f"[4/5] Rendering 1080x1920 vertical video ({len(clip_paths)} dynamic cuts)...")
 
                 # 4. Render (Non-blocking async execution)
                 await asyncio.to_thread(render_motion_video, clip_paths, audio_file, ass_file, output_mp4, dur)
@@ -2212,6 +2233,28 @@ async def run_production(task_id: str, req: ProduceRequest, target_videos_dir: s
         finally:
             if task_id in RENDER_QUEUE_LIST:
                 RENDER_QUEUE_LIST.remove(task_id)
+
+
+@app.post("/api/clips/upload")
+async def upload_custom_clip(req: Request, x_filename: Optional[str] = Header(None), user: dict = Depends(require_auth)):
+    """Uploads a custom Google Flow / Veo MP4 clip for use as a hero opener in Studio."""
+    import uuid
+    paths = get_user_paths(user)
+    raw = await req.body()
+    if not raw or len(raw) > 80 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Clip must be non-empty and <= 80 MB.")
+    orig_name = os.path.basename((x_filename or "flow_clip.mp4").strip())
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in (".mp4", ".mov", ".webm"):
+        ext = ".mp4"
+    safe_base = re.sub(r"[^a-zA-Z0-9_-]", "_", os.path.splitext(orig_name)[0])[:40] or "flow_clip"
+    stored_name = f"{uuid.uuid4().hex[:8]}_{safe_base}{ext}"
+    clips_dir = os.path.join(paths["user_dir"], "custom_clips")
+    os.makedirs(clips_dir, exist_ok=True)
+    dst = os.path.join(clips_dir, stored_name)
+    with open(dst, "wb") as f:
+        f.write(raw)
+    return {"ok": True, "clip_path": stored_name, "filename": orig_name, "size_mb": round(len(raw) / (1024 * 1024), 2)}
 
 
 @app.post("/api/produce")

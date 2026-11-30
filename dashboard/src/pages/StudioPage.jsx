@@ -213,6 +213,43 @@ export default function StudioPage() {
           </div>
         </div>
 
+        {visualMode !== 'parkour_brainrot' && (
+          <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/90 space-y-2">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <span className="text-xs font-bold text-cyan-300">✨ Custom Google Flow / Veo Clips (Optional Hero Openers)</span>
+                <p className="text-[11px] text-slate-400">Upload 1–4 Veo .mp4 clips to play first; stock B-roll fills the rest.</p>
+              </div>
+              <label className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-bold cursor-pointer transition">
+                {uploadingCustomClip ? 'Uploading...' : '+ Upload MP4 Clips'}
+                <input
+                  type="file"
+                  accept="video/mp4,video/quicktime,video/webm"
+                  multiple
+                  disabled={uploadingCustomClip || isProducing}
+                  onChange={(e) => {
+                    handleUploadCustomClips(e.target.files);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            {studioCustomClips?.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {studioCustomClips.map((c, idx) => (
+                  <span key={c.path} className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-800 border border-cyan-500/30 text-xs text-slate-200 font-mono">
+                    <span className="text-cyan-400 font-bold">#{idx + 1}</span>
+                    <span className="truncate max-w-[160px]">{c.name}</span>
+                    <span className="text-slate-500">({c.size_mb}MB)</span>
+                    <button type="button" onClick={() => removeCustomClip(c.path)} className="text-red-400 hover:text-red-300 font-bold ml-1">×</button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="text-xs font-mono uppercase text-slate-400">

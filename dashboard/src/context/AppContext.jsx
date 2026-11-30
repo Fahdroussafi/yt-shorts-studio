@@ -79,6 +79,8 @@ export function AppProvider({ children }) {
   const [syncingChannel, setSyncingChannel] = useState(false);
   const [studioMediaUrls, setStudioMediaUrls] = useState([]);
   const [studioHookBanner, setStudioHookBanner] = useState('');
+  const [studioCustomClips, setStudioCustomClips] = useState([]);
+  const [uploadingCustomClip, setUploadingCustomClip] = useState(false);
 
   // Modals & Popups
   const [previewVideo, setPreviewVideo] = useState(null);
@@ -777,6 +779,35 @@ export function AppProvider({ children }) {
     }
   };
 
+  const handleUploadCustomClips = async (fileList) => {
+    const files = Array.from(fileList || []).slice(0, 6);
+    if (!files.length) return;
+    setUploadingCustomClip(true);
+    try {
+      const uploaded = [];
+      for (const file of files) {
+        const res = await authFetch('/api/clips/upload', {
+          method: 'POST',
+          headers: { 'X-Filename': file.name },
+          body: file
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+        uploaded.push({ name: data.filename, path: data.clip_path, size_mb: data.size_mb });
+      }
+      setStudioCustomClips((prev) => [...prev, ...uploaded].slice(0, 8));
+      showToast(`Uploaded ${uploaded.length} custom Flow/Veo clip(s)!`, 'success');
+    } catch (e) {
+      showToast(`Clip upload error: ${e.message}`, 'error');
+    } finally {
+      setUploadingCustomClip(false);
+    }
+  };
+
+  const removeCustomClip = (clipPath) => {
+    setStudioCustomClips((prev) => prev.filter((c) => c.path !== clipPath));
+  };
+
   const handleStartProduction = async () => {
     if (!studioScript.trim()) {
       showToast("Please enter a script first.", "error");
@@ -802,9 +833,11 @@ export function AppProvider({ children }) {
         voice: studioVoice,
         niche: usage?.studio_mode === 'gta' ? 'gta6_launch' : selectedNiche,
         media_urls: studioMediaUrls,
-        hook_banner: studioHookBanner || undefined
+        hook_banner: studioHookBanner || undefined,
+        custom_clips: studioCustomClips.map((c) => c.path)
       });
       setActiveTaskId(taskId);
+      setStudioCustomClips([]);
     } catch (e) {
       showToast(`Error starting production: ${e.message}`, "error");
       setIsProducing(false);
@@ -980,6 +1013,7 @@ export function AppProvider({ children }) {
     studioComment, setStudioComment,
     visualMode, setVisualMode,
     studioSearchTags, setStudioSearchTags,
+    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip,
     activeTaskId, taskStatus, isProducing, pendingTaskQueue, seriesTasks, handleStartProduction, handleStartGuideProduction,
     dispatchVideoId, setDispatchVideoId,
     dispatchMode, setDispatchMode,
