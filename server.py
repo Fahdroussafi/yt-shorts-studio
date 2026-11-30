@@ -2271,6 +2271,10 @@ class ReelRenderRequest(BaseModel):
     fit_mode: str = "gimbal_pan"
     demo_watermark: bool = False
     music_path: Optional[str] = None
+    hook_pacing: bool = True
+    intro_location: Optional[str] = ""
+    intro_headline: Optional[str] = ""
+    outro_cta: Optional[str] = ""
 
 
 @app.post("/api/reel/scrape-airbnb")
@@ -2409,13 +2413,16 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
         if not local_imgs:
             raise RuntimeError("No valid photos found to render.")
 
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageOps, ImageDraw, ImageFont
         sec = max(1.0, min(6.0, float(req.sec_per_photo or 2.8)))
         fps = 30
-        fade_dur = min(0.45, round(sec * 0.20, 2)) if len(local_imgs) > 1 else 0.0
-        frames = max(30, int(round(sec * fps)))
         W, H = (1920, 1080) if req.aspect == "16:9" else (1080, 1920)
         fit_mode = req.fit_mode if req.fit_mode in ("gimbal_pan", "fill_crop", "blur_fit") else "gimbal_pan"
+        use_hook = bool(req.hook_pacing) and len(local_imgs) >= 4
+
+        # Per-scene duration: first 3 shots fast hook (1.2s), remaining slow luxury (sec)
+        scene_durs = [1.2 if (use_hook and i < 3) else sec for i in range(len(local_imgs))]
+        scene_frames = [max(24, int(round(d * fps))) for d in scene_durs]
 
         # Validate optional uploaded music track
         music_file = None
@@ -2426,7 +2433,9 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                 music_file = cand_m
 
         PRODUCTION_TASKS[task_id]["progress"] = 40
-        PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, {fit_mode})...")
+        PRODUCTION_TASKS[task_id]["log"].append(
+            f"[2/3] Rendering {len(local_imgs)} scenes ({'hook 1.2s -> ' if use_hook else ''}{sec:.1f}s, {W}x{H}, {fit_mode})..."
+        )
 
         bw, bh = (480, 270) if W > H else (270, 480)
         max_fw, max_fh = (W - 96, H - 96) if W > H else (W - 72, H - 180)
@@ -2444,6 +2453,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                     ow, oh = im.size
 
             inputs.extend(["-i", p])
+            frames = scene_frames[i]
 
             if fit_mode in ("gimbal_pan", "fill_crop"):
                 # 6 alternating luxury camera animations: pan L->R, diagonal crane TL->BR, pan R->L,
@@ -2455,7 +2465,6 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                 ease = f"(0.5-0.5*cos(PI*n/{frames}))"
 
                 if move in (3, 5):
-                    # Slow architectural zoom-in (3) or pull-back zoom-out (5) on 2x supersampled canvas
                     zw, zh = W * 2, H * 2
                     z_expr = f"1+0.07*(on/{frames})" if move == 3 else f"1.07-0.07*(on/{frames})"
                     transitions.append("dissolve" if move == 3 else "fade")
@@ -2466,7 +2475,6 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                         f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                     )
                 elif img_ratio >= out_ratio * 1.05:
-                    # Landscape photo -> generous horizontal + vertical room for gimbal pan / diagonal crane
                     scale_mult = 1.14 if move in (1, 4) else 1.06
                     sh = int(round(H * scale_mult)) & ~1
                     sw = max(W + 60, int(round(sh * img_ratio)) & ~1)
@@ -2486,7 +2494,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                     elif move == 2:
                         x_expr, y_expr = f"{x0 + tx}-{tx}*{ease}", str(y0)
                         transitions.append("smoothright")
-                    else:  # move == 4: diagonal BR -> TL
+                    else:
                         x_expr, y_expr = f"{x0 + tx}-{tx}*{ease}", f"{y0 + ty}-{ty}*{ease}"
                         transitions.append("smoothup")
 
@@ -2498,7 +2506,6 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                         f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                     )
                 else:
-                    # Portrait / square photo -> smooth vertical gimbal tilt / diagonal crane
                     sw = int(round(W * 1.12)) & ~1
                     sh = max(H + 60, int(round(sw / max(0.1, img_ratio))) & ~1)
                     max_x = sw - cw
@@ -2534,30 +2541,142 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                     f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2:shortest=1,format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                 )
 
+        # Chain xfade with exact cumulative offsets for variable hook -> slow durations
         if len(local_imgs) == 1:
             last_label = "[v0]"
+            total_dur = scene_durs[0]
         else:
             prev_label = "[v0]"
+            cum_dur = scene_durs[0]
             for i in range(1, len(local_imgs)):
-                offset = round(i * (sec - fade_dur), 3)
+                fd = min(0.22, round(scene_durs[i - 1] * 0.20, 2)) if (use_hook and i <= 3) else min(0.45, round(min(scene_durs[i - 1], scene_durs[i]) * 0.20, 2))
+                offset = round(max(0.1, cum_dur - fd), 3)
                 out_lbl = f"[xf{i}]" if i < len(local_imgs) - 1 else "[vxf]"
                 tr_name = transitions[i - 1] if i - 1 < len(transitions) else "fade"
-                filters.append(f"{prev_label}[v{i}]xfade=transition={tr_name}:duration={fade_dur}:offset={offset}{out_lbl}")
+                filters.append(f"{prev_label}[v{i}]xfade=transition={tr_name}:duration={fd}:offset={offset}{out_lbl}")
                 prev_label = out_lbl
+                cum_dur = offset + scene_durs[i]
             last_label = "[vxf]"
+            total_dur = max(1.0, round(cum_dur, 2))
 
-        if req.demo_watermark:
-            filters.append(
-                f"{last_label}drawtext=text='DEMO PREVIEW':fontsize=54:fontcolor=white@0.45:x=(w-text_w)/2:y=h-180:shadowcolor=black@0.6:shadowx=2:shadowy=2[vout]"
+        # Helper to load crisp fonts for Pillow editorial overlays (works without FFmpeg drawtext)
+        def _load_font(size: int, bold: bool = False):
+            candidates = (
+                ["/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf", os.path.join(BASE_DIR, "shorts_engine", "fonts", "Montserrat-Black.ttf")]
+                if bold
+                else ["/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-ExtraLight.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"]
             )
-            map_label = "[vout]"
-        else:
-            map_label = last_label
+            for fp in candidates:
+                if os.path.isfile(fp):
+                    try:
+                        return ImageFont.truetype(fp, size)
+                    except Exception:
+                        pass
+            return ImageFont.load_default()
 
-        total_dur = max(1.0, len(local_imgs) * sec - max(0, len(local_imgs) - 1) * fade_dur)
+        next_in_idx = len(local_imgs)
+
+        # 1. Minimalist Luxury Intro Overlay (first ~2.6s)
+        intro_loc = (req.intro_location or "").strip()
+        intro_head = (req.intro_headline or "").strip()
+        if intro_loc or intro_head:
+            ov_path = os.path.join(tmp_dir, "intro_overlay.png")
+            ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(ov)
+            cy = int(H * 0.48)
+            band_h = 240 if (intro_loc and intro_head) else 150
+            draw.rounded_rectangle(
+                [(int(W * 0.08), cy - band_h // 2), (int(W * 0.92), cy + band_h // 2)],
+                radius=24,
+                fill=(10, 10, 14, 125),
+                outline=(245, 230, 200, 90),
+                width=2,
+            )
+            if intro_loc:
+                f_loc = _load_font(26 if W < H else 30, bold=True)
+                loc_txt = "  ".join(list(intro_loc.upper()[:28]))
+                bb = draw.textbbox((0, 0), loc_txt, font=f_loc)
+                tw = bb[2] - bb[0]
+                ly = cy - 68 if intro_head else cy - 16
+                draw.text(((W - tw) // 2, ly), loc_txt, font=f_loc, fill=(245, 224, 180, 245))
+                if intro_head:
+                    draw.line([(W // 2 - 65, cy - 24), (W // 2 + 65, cy - 24)], fill=(245, 224, 180, 170), width=2)
+            if intro_head:
+                f_head = _load_font(54 if W < H else 62, bold=False)
+                h_txt = intro_head[:34]
+                bb = draw.textbbox((0, 0), h_txt, font=f_head)
+                tw = bb[2] - bb[0]
+                hy = cy - 2 if intro_loc else cy - 28
+                draw.text(((W - tw) // 2 + 2, hy + 2), h_txt, font=f_head, fill=(0, 0, 0, 160))
+                draw.text(((W - tw) // 2, hy), h_txt, font=f_head, fill=(255, 255, 255, 255))
+            ov.save(ov_path)
+
+            ov_dur = min(2.6, max(1.2, total_dur - 0.5))
+            inputs.extend(["-loop", "1", "-t", f"{ov_dur:.2f}", "-i", ov_path])
+            filters.append(
+                f"[{next_in_idx}:v]format=rgba,fade=t=in:st=0.15:d=0.4:alpha=1,fade=t=out:st={max(0.6, ov_dur - 0.5):.2f}:d=0.5:alpha=1[ov_in];"
+                f"{last_label}[ov_in]overlay=0:0:eof_action=pass[v_in]"
+            )
+            last_label = "[v_in]"
+            next_in_idx += 1
+
+        # 2. Optional Outro CTA Overlay (last ~2.2s)
+        outro_txt = (req.outro_cta or "").strip()
+        if outro_txt and total_dur >= 2.8:
+            ov_path = os.path.join(tmp_dir, "outro_overlay.png")
+            ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(ov)
+            f_cta = _load_font(36 if W < H else 42, bold=True)
+            cta = outro_txt[:42]
+            bb = draw.textbbox((0, 0), cta, font=f_cta)
+            tw, th = bb[2] - bb[0], bb[3] - bb[1]
+            px, py = 46, 26
+            x0, y0 = (W - tw) // 2 - px, int(H * 0.78) - th // 2 - py
+            draw.rounded_rectangle(
+                [(x0, y0), (x0 + tw + px * 2, y0 + th + py * 2)],
+                radius=40,
+                fill=(10, 10, 14, 175),
+                outline=(245, 224, 180, 180),
+                width=2,
+            )
+            draw.text(((W - tw) // 2, y0 + py - 4), cta, font=f_cta, fill=(255, 255, 255, 255))
+            ov.save(ov_path)
+
+            st_out = round(max(0.5, total_dur - 2.3), 2)
+            ov_dur = round(total_dur - st_out, 2)
+            inputs.extend(["-loop", "1", "-t", f"{ov_dur:.2f}", "-i", ov_path])
+            filters.append(
+                f"[{next_in_idx}:v]format=rgba,fade=t=in:st=0:d=0.4:alpha=1,setpts=PTS+{st_out}/TB[ov_cta];"
+                f"{last_label}[ov_cta]overlay=0:0:enable='gte(t,{st_out})':eof_action=pass[v_cta]"
+            )
+            last_label = "[v_cta]"
+            next_in_idx += 1
+
+        # 3. Optional DEMO Preview Watermark (Pillow PNG — no drawtext needed)
+        if req.demo_watermark:
+            wm_path = os.path.join(tmp_dir, "demo_wm.png")
+            wm = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(wm)
+            f_wm = _load_font(44, bold=True)
+            txt = "DEMO PREVIEW"
+            bb = draw.textbbox((0, 0), txt, font=f_wm)
+            tw = bb[2] - bb[0]
+            draw.text(((W - tw) // 2 + 2, H - 178), txt, font=f_wm, fill=(0, 0, 0, 130))
+            draw.text(((W - tw) // 2, H - 180), txt, font=f_wm, fill=(255, 255, 255, 135))
+            wm.save(wm_path)
+            inputs.extend(["-i", wm_path])
+            filters.append(f"{last_label}[{next_in_idx}:v]overlay=0:0[v_wm]")
+            last_label = "[v_wm]"
+            next_in_idx += 1
+
+        # 4. Film Fade-In (0.5s) & Fade-Out (0.8s)
+        fade_out_st = max(0.1, round(total_dur - 0.8, 2))
+        filters.append(f"{last_label}fade=t=in:st=0:d=0.5,fade=t=out:st={fade_out_st}:d=0.8[vout]")
+        map_label = "[vout]"
+
         audio_args = []
         if music_file:
-            audio_idx = len(local_imgs)
+            audio_idx = next_in_idx
             inputs.extend(["-stream_loop", "-1", "-i", music_file])
             fade_start = max(0.1, round(total_dur - 1.5, 2))
             filters.append(f"[{audio_idx}:a]atrim=duration={total_dur:.2f},afade=t=in:st=0:d=0.5,afade=t=out:st={fade_start}:d=1.5[aout]")

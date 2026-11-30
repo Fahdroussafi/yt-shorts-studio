@@ -26,6 +26,10 @@ export default function ReelMakerPage() {
   const [fitMode, setFitMode] = useState('gimbal_pan');
   const [secPerPhoto, setSecPerPhoto] = useState(2.8);
   const [demoWatermark, setDemoWatermark] = useState(false);
+  const [hookPacing, setHookPacing] = useState(true);
+  const [introLocation, setIntroLocation] = useState('');
+  const [introHeadline, setIntroHeadline] = useState('');
+  const [outroCta, setOutroCta] = useState('');
   const [musicTrack, setMusicTrack] = useState(null); // { path, name }
   const [uploadingMusic, setUploadingMusic] = useState(false);
 
@@ -193,7 +197,11 @@ export default function ReelMakerPage() {
           aspect,
           fit_mode: fitMode,
           demo_watermark: demoWatermark,
-          music_path: musicTrack?.path || null
+          music_path: musicTrack?.path || null,
+          hook_pacing: hookPacing,
+          intro_location: introLocation.trim(),
+          intro_headline: introHeadline.trim(),
+          outro_cta: outroCta.trim()
         })
       });
       const data = await res.json();
@@ -553,6 +561,49 @@ export default function ReelMakerPage() {
               className="accent-cyan-500"
             />
             <span>Add "DEMO" tag</span>
+          </label>
+        </div>
+
+        {/* Luxury Editorial Overlays & Pacing */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div className="space-y-1">
+            <label className="text-[11px] font-mono uppercase text-slate-400">Intro Location (Optional, 2.5s)</label>
+            <input
+              type="text"
+              value={introLocation}
+              onChange={(e) => setIntroLocation(e.target.value)}
+              placeholder="e.g. MARRAKECH, MOROCCO"
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-mono uppercase text-slate-400">Intro Headline (Optional, 2.5s)</label>
+            <input
+              type="text"
+              value={introHeadline}
+              onChange={(e) => setIntroHeadline(e.target.value)}
+              placeholder="e.g. Private Luxury Villa"
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-mono uppercase text-slate-400">End CTA Pill (Optional, last 2.2s)</label>
+            <input
+              type="text"
+              value={outroCta}
+              onChange={(e) => setOutroCta(e.target.value)}
+              placeholder="e.g. Book Your Stay • Link in Bio"
+              className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
+            />
+          </div>
+          <label className="flex items-center space-x-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 cursor-pointer text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={hookPacing}
+              onChange={(e) => setHookPacing(e.target.checked)}
+              className="accent-cyan-500"
+            />
+            <span>Fast 3-shot hook -&gt; slow pans</span>
           </label>
         </div>
 
