@@ -32,6 +32,14 @@ function ProtectedRoute({ children }) {
   return children;
 }
 
+function AdminRoute({ children }) {
+  const { currentUser } = useApp();
+  if ((currentUser?.email || '').trim().toLowerCase() !== 'admin@admin.com') {
+    return <Navigate to="/overview" replace />;
+  }
+  return children;
+}
+
 export default function App() {
   return (
     <AppProvider>
@@ -44,7 +52,7 @@ export default function App() {
             <Route path="/vault" element={<VaultPage />} />
             <Route path="/ideas" element={<IdeasPage />} />
             <Route path="/studio" element={<StudioPage />} />
-            <Route path="/reel-maker" element={<ReelMakerPage />} />
+            <Route path="/reel-maker" element={<AdminRoute><ReelMakerPage /></AdminRoute>} />
             <Route path="/dispatcher" element={<DispatcherPage />} />
             <Route path="*" element={<Navigate to="/overview" replace />} />
           </Route>

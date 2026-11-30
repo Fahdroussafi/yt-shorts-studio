@@ -98,6 +98,11 @@ def require_auth(authorization: Optional[str] = Header(None)) -> dict:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Exclusive studio restricted to owner account.")
     return user
 
+def require_admin_user(user: dict = Depends(require_auth)) -> dict:
+    if (user.get("email") or "").strip().lower() != ADMIN_EMAIL:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Exclusive feature restricted to admin@admin.com.")
+    return user
+
 def sanitize_short_id(short_id: str) -> str:
     """Sanitizes and validates video/short IDs to strictly disallow directory traversal."""
     if not short_id or not isinstance(short_id, str):
@@ -2268,7 +2273,7 @@ class ReelRenderRequest(BaseModel):
 
 
 @app.post("/api/reel/scrape-airbnb")
-async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(require_auth)):
+async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(require_admin_user)):
     """Scrapes high-res listing photos from an Airbnb room URL."""
     import requests as _req
     from urllib.parse import urlparse
@@ -2324,7 +2329,7 @@ async def scrape_airbnb_photos(req: AirbnbScrapeRequest, user: dict = Depends(re
 
 
 @app.post("/api/reel/upload-image")
-async def upload_reel_image(req: Request, x_filename: Optional[str] = Header(None), user: dict = Depends(require_auth)):
+async def upload_reel_image(req: Request, x_filename: Optional[str] = Header(None), user: dict = Depends(require_admin_user)):
     """Uploads a local photo for the silent Photo Reel Maker."""
     import uuid
     paths = get_user_paths(user)
@@ -2467,7 +2472,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
 
 
 @app.post("/api/reel/render")
-async def start_reel_render(req: ReelRenderRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_auth)):
+async def start_reel_render(req: ReelRenderRequest, background_tasks: BackgroundTasks, user: dict = Depends(require_admin_user)):
     """Renders a silent photo-reel MP4 (no voiceover, no captions) from scraped or uploaded photos."""
     if not req.items:
         raise HTTPException(status_code=400, detail="Add at least 1 photo first.")

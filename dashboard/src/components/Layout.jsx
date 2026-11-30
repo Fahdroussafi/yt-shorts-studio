@@ -204,10 +204,12 @@ export default function Layout() {
               <span>YouTube Dispatcher</span>
             </NavLink>
 
-            <NavLink to="/reel-maker" className={getNavClass}>
-              <ImageIcon className="w-4 h-4 text-amber-400" />
-              <span>Photo Reel Maker</span>
-            </NavLink>
+            {(currentUser?.email || '').trim().toLowerCase() === 'admin@admin.com' && (
+              <NavLink to="/reel-maker" className={getNavClass}>
+                <ImageIcon className="w-4 h-4 text-amber-400" />
+                <span>Photo Reel Maker</span>
+              </NavLink>
+            )}
           </nav>
 
           {/* Daily Quotas & Credits Tracker - Always Pinned on Bottom */}
