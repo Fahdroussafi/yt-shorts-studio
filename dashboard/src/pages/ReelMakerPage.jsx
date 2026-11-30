@@ -24,7 +24,7 @@ export default function ReelMakerPage() {
   const [title, setTitle] = useState('Property Reel');
   const [aspect, setAspect] = useState('9:16');
   const [fitMode, setFitMode] = useState('gimbal_pan');
-  const [secPerPhoto, setSecPerPhoto] = useState(1.8);
+  const [secPerPhoto, setSecPerPhoto] = useState(2.8);
   const [demoWatermark, setDemoWatermark] = useState(false);
   const [musicTrack, setMusicTrack] = useState(null); // { path, name }
   const [uploadingMusic, setUploadingMusic] = useState(false);
@@ -538,10 +538,10 @@ export default function ReelMakerPage() {
               onChange={(e) => setSecPerPhoto(Number(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
             >
-              <option value={1.5}>1.5s (Fast)</option>
-              <option value={1.8}>1.8s (Agency Reel)</option>
-              <option value={2.2}>2.2s (Relaxed)</option>
-              <option value={2.8}>2.8s (Slow)</option>
+              <option value={2.2}>2.2s (Crisp)</option>
+              <option value={2.8}>2.8s (Luxury Slow)</option>
+              <option value={3.5}>3.5s (Cinematic)</option>
+              <option value={4.2}>4.2s (Ultra Slow)</option>
             </select>
           </div>
 

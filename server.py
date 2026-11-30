@@ -2266,7 +2266,7 @@ class AirbnbScrapeRequest(BaseModel):
 class ReelRenderRequest(BaseModel):
     title: Optional[str] = "Airbnb Property Reel"
     items: List[str]
-    sec_per_photo: float = 1.8
+    sec_per_photo: float = 2.8
     aspect: str = "9:16"
     fit_mode: str = "gimbal_pan"
     demo_watermark: bool = False
@@ -2410,9 +2410,9 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             raise RuntimeError("No valid photos found to render.")
 
         from PIL import Image, ImageOps
-        sec = max(1.0, min(5.0, float(req.sec_per_photo or 1.8)))
+        sec = max(1.0, min(6.0, float(req.sec_per_photo or 2.8)))
         fps = 30
-        fade_dur = min(0.30, round(sec * 0.22, 2)) if len(local_imgs) > 1 else 0.0
+        fade_dur = min(0.45, round(sec * 0.20, 2)) if len(local_imgs) > 1 else 0.0
         frames = max(30, int(round(sec * fps)))
         W, H = (1920, 1080) if req.aspect == "16:9" else (1080, 1920)
         fit_mode = req.fit_mode if req.fit_mode in ("gimbal_pan", "fill_crop", "blur_fit") else "gimbal_pan"
@@ -2446,49 +2446,74 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             inputs.extend(["-i", p])
 
             if fit_mode in ("gimbal_pan", "fill_crop"):
-                # Full-bleed edge-to-edge 9:16/16:9 with smooth cosine-eased gimbal pan across the room
+                # 6 alternating luxury camera animations: pan L->R, diagonal crane TL->BR, pan R->L,
+                # slow push-in zoom, diagonal crane BR->TL, slow pull-back zoom
                 img_ratio = ow / max(1, oh)
                 out_ratio = W / H
                 cw, ch = W, H
-                if img_ratio >= out_ratio * 1.05:
-                    # Landscape photo -> scale height to H*1.06 so width overflows generously for horizontal gimbal pan
-                    sh = int(round(H * 1.06)) & ~1
-                    sw = max(W + 40, int(round(sh * img_ratio)) & ~1)
+                move = i % 6
+                ease = f"(0.5-0.5*cos(PI*n/{frames}))"
+
+                if move in (3, 5):
+                    # Slow architectural zoom-in (3) or pull-back zoom-out (5) on 2x supersampled canvas
+                    zw, zh = W * 2, H * 2
+                    z_expr = f"1+0.07*(on/{frames})" if move == 3 else f"1.07-0.07*(on/{frames})"
+                    transitions.append("dissolve" if move == 3 else "fade")
+                    filters.append(
+                        f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
+                        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps},"
+                        f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
+                        f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
+                    )
+                elif img_ratio >= out_ratio * 1.05:
+                    # Landscape photo -> generous horizontal + vertical room for gimbal pan / diagonal crane
+                    scale_mult = 1.14 if move in (1, 4) else 1.06
+                    sh = int(round(H * scale_mult)) & ~1
+                    sw = max(W + 60, int(round(sh * img_ratio)) & ~1)
                     max_x = sw - cw
-                    travel = int(min(max_x, W * 0.65))
-                    x0 = (max_x - travel) // 2
-                    y_mid = (sh - ch) // 2
-                    if i % 2 == 0:
-                        x_expr = f"{x0}+{travel}*(0.5-0.5*cos(PI*n/{frames}))"
+                    max_y = sh - ch
+                    tx = int(min(max_x, W * (0.45 if move in (1, 4) else 0.58)))
+                    ty = int(min(max_y, H * 0.10)) if move in (1, 4) else 0
+                    x0 = (max_x - tx) // 2
+                    y0 = (max_y - ty) // 2
+
+                    if move == 0:
+                        x_expr, y_expr = f"{x0}+{tx}*{ease}", str(y0)
                         transitions.append("smoothleft")
-                    else:
-                        x_expr = f"{x0 + travel}-{travel}*(0.5-0.5*cos(PI*n/{frames}))"
+                    elif move == 1:
+                        x_expr, y_expr = f"{x0}+{tx}*{ease}", f"{y0}+{ty}*{ease}"
+                        transitions.append("fade")
+                    elif move == 2:
+                        x_expr, y_expr = f"{x0 + tx}-{tx}*{ease}", str(y0)
                         transitions.append("smoothright")
+                    else:  # move == 4: diagonal BR -> TL
+                        x_expr, y_expr = f"{x0 + tx}-{tx}*{ease}", f"{y0 + ty}-{ty}*{ease}"
+                        transitions.append("smoothup")
+
                     filters.append(
                         f"[{i}:v]scale={sw}:{sh}:flags=lanczos,setsar=1,"
                         f"loop=loop={frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
-                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y_mid}',"
+                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y_expr}',"
                         f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
                         f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                     )
                 else:
-                    # Portrait / square photo -> scale width to W*1.08 for smooth vertical gimbal tilt
-                    sw = int(round(W * 1.08)) & ~1
-                    sh = max(H + 40, int(round(sw / max(0.1, img_ratio))) & ~1)
+                    # Portrait / square photo -> smooth vertical gimbal tilt / diagonal crane
+                    sw = int(round(W * 1.12)) & ~1
+                    sh = max(H + 60, int(round(sw / max(0.1, img_ratio))) & ~1)
+                    max_x = sw - cw
                     max_y = sh - ch
-                    travel = int(min(max_y, H * 0.35))
-                    y0 = (max_y - travel) // 2
-                    x_mid = (sw - cw) // 2
-                    y_expr = (
-                        f"{y0}+{travel}*(0.5-0.5*cos(PI*n/{frames}))"
-                        if i % 2 == 0
-                        else f"{y0 + travel}-{travel}*(0.5-0.5*cos(PI*n/{frames}))"
-                    )
-                    transitions.append("fade")
+                    tx = int(min(max_x, W * 0.08)) if move in (1, 4) else 0
+                    ty = int(min(max_y, H * 0.30))
+                    x0 = (max_x - tx) // 2
+                    y0 = (max_y - ty) // 2
+                    x_expr = f"{x0}+{tx}*{ease}" if move == 1 else (f"{x0 + tx}-{tx}*{ease}" if move == 4 else str(x0))
+                    y_expr = f"{y0}+{ty}*{ease}" if move in (0, 1) else f"{y0 + ty}-{ty}*{ease}"
+                    transitions.append("smoothup" if move in (0, 1) else "smoothdown")
                     filters.append(
                         f"[{i}:v]scale={sw}:{sh}:flags=lanczos,setsar=1,"
                         f"loop=loop={frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
-                        f"crop=w={cw}:h={ch}:x='{x_mid}':y='{y_expr}',"
+                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y_expr}',"
                         f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
                         f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                     )
