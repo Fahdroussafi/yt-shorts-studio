@@ -26,7 +26,7 @@ export default function ReelMakerPage() {
   const [fitMode, setFitMode] = useState('gimbal_pan');
   const [secPerPhoto, setSecPerPhoto] = useState(2.8);
   const [demoWatermark, setDemoWatermark] = useState(false);
-  const [hookPacing, setHookPacing] = useState(true);
+  const [hookPacing, setHookPacing] = useState(false);
   const [introLocation, setIntroLocation] = useState('');
   const [introHeadline, setIntroHeadline] = useState('');
   const [highlightsText, setHighlightsText] = useState('');
@@ -611,7 +611,7 @@ export default function ReelMakerPage() {
               onChange={(e) => setHookPacing(e.target.checked)}
               className="accent-cyan-500"
             />
-            <span>Fast 3-shot hook -&gt; slow pans</span>
+            <span>Gentle 2.0s opener -&gt; slow pans</span>
           </label>
         </div>
 

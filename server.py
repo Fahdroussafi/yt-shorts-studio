@@ -2271,7 +2271,7 @@ class ReelRenderRequest(BaseModel):
     fit_mode: str = "gimbal_pan"
     demo_watermark: bool = False
     music_path: Optional[str] = None
-    hook_pacing: bool = True
+    hook_pacing: bool = False
     intro_location: Optional[str] = ""
     intro_headline: Optional[str] = ""
     highlights: Optional[List[str]] = None
@@ -2539,9 +2539,9 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
         fit_mode = req.fit_mode if req.fit_mode in ("gimbal_pan", "fill_crop", "blur_fit") else "gimbal_pan"
         use_hook = bool(req.hook_pacing) and len(local_imgs) >= 4
 
-        # Per-scene duration: first 3 shots fast hook (1.2s), remaining slow luxury (sec)
-        scene_durs = [1.2 if (use_hook and i < 3) else sec for i in range(len(local_imgs))]
-        scene_frames = [max(24, int(round(d * fps))) for d in scene_durs]
+        # Consistent calm luxury rhythm (optional subtle 2.0s opener -> slow sec)
+        scene_durs = [min(sec, 2.0) if (use_hook and i < 2) else sec for i in range(len(local_imgs))]
+        scene_frames = [max(30, int(round(d * fps))) for d in scene_durs]
 
         # Validate optional uploaded music track
         music_file = None
@@ -2575,72 +2575,39 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             frames = scene_frames[i]
 
             if fit_mode in ("gimbal_pan", "fill_crop"):
-                # 6 alternating luxury camera animations: pan L->R, diagonal crane TL->BR, pan R->L,
-                # slow push-in zoom, diagonal crane BR->TL, slow pull-back zoom
+                # Calm Quiet-Luxury camera motion: consistent gentle slow push-in & subtle cosine-eased drift
+                # Avoids whiplash alternating directions or PowerPoint slide wipes
                 img_ratio = ow / max(1, oh)
                 out_ratio = W / H
                 cw, ch = W, H
-                move = i % 6
+                move = i % 3
                 ease = f"(0.5-0.5*cos(PI*n/{frames}))"
+                transitions.append("fade")
 
-                if move in (3, 5):
+                if move == 1 or img_ratio < out_ratio * 1.05:
+                    # Buttery cosine-eased slow architectural push-in (5.5%) on 2x supersampled canvas
                     zw, zh = W * 2, H * 2
-                    z_expr = f"1+0.07*(on/{frames})" if move == 3 else f"1.07-0.07*(on/{frames})"
-                    transitions.append("fade")
+                    z_expr = f"1+0.055*(0.5-0.5*cos(PI*on/{frames}))"
                     filters.append(
                         f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
                         f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps},"
-                        f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
-                        f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
-                    )
-                elif img_ratio >= out_ratio * 1.05:
-                    scale_mult = 1.14 if move in (1, 4) else 1.06
-                    sh = int(round(H * scale_mult)) & ~1
-                    sw = max(W + 60, int(round(sh * img_ratio)) & ~1)
-                    max_x = sw - cw
-                    max_y = sh - ch
-                    tx = int(min(max_x, W * (0.45 if move in (1, 4) else 0.58)))
-                    ty = int(min(max_y, H * 0.10)) if move in (1, 4) else 0
-                    x0 = (max_x - tx) // 2
-                    y0 = (max_y - ty) // 2
-
-                    if move == 0:
-                        x_expr, y_expr = f"{x0}+{tx}*{ease}", str(y0)
-                        transitions.append("smoothleft")
-                    elif move == 1:
-                        x_expr, y_expr = f"{x0}+{tx}*{ease}", f"{y0}+{ty}*{ease}"
-                        transitions.append("fade")
-                    elif move == 2:
-                        x_expr, y_expr = f"{x0 + tx}-{tx}*{ease}", str(y0)
-                        transitions.append("smoothright")
-                    else:
-                        x_expr, y_expr = f"{x0 + tx}-{tx}*{ease}", f"{y0 + ty}-{ty}*{ease}"
-                        transitions.append("smoothup")
-
-                    filters.append(
-                        f"[{i}:v]scale={sw}:{sh}:flags=lanczos,setsar=1,"
-                        f"loop=loop={frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
-                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y_expr}',"
-                        f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
+                        f"eq=contrast=1.04:saturation=1.07:brightness=0.015,vignette=PI/8,"
                         f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                     )
                 else:
-                    sw = int(round(W * 1.12)) & ~1
-                    sh = max(H + 60, int(round(sw / max(0.1, img_ratio))) & ~1)
+                    # Subtle slow horizontal gimbal float (~20% travel, not 58% whip)
+                    sh = int(round(H * 1.04)) & ~1
+                    sw = max(W + 40, int(round(sh * img_ratio)) & ~1)
                     max_x = sw - cw
-                    max_y = sh - ch
-                    tx = int(min(max_x, W * 0.08)) if move in (1, 4) else 0
-                    ty = int(min(max_y, H * 0.30))
+                    tx = int(min(max_x, W * 0.22))
                     x0 = (max_x - tx) // 2
-                    y0 = (max_y - ty) // 2
-                    x_expr = f"{x0}+{tx}*{ease}" if move == 1 else (f"{x0 + tx}-{tx}*{ease}" if move == 4 else str(x0))
-                    y_expr = f"{y0}+{ty}*{ease}" if move in (0, 1) else f"{y0 + ty}-{ty}*{ease}"
-                    transitions.append("smoothup" if move in (0, 1) else "smoothdown")
+                    y0 = (sh - ch) // 2
+                    x_expr = f"{x0}+{tx}*{ease}" if move == 0 else f"{x0 + tx}-{tx}*{ease}"
                     filters.append(
                         f"[{i}:v]scale={sw}:{sh}:flags=lanczos,setsar=1,"
                         f"loop=loop={frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
-                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y_expr}',"
-                        f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
+                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y0}',"
+                        f"eq=contrast=1.04:saturation=1.07:brightness=0.015,vignette=PI/8,"
                         f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
                     )
             else:
@@ -2707,35 +2674,30 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
 
         next_in_idx = len(local_imgs)
 
-        # 1. Minimalist Luxury Intro Overlay (first ~2.6s)
+        # 1. Quiet-Luxury Intro Overlay in upper zone (leaves pool/villa center unobstructed!)
         intro_loc = (req.intro_location or "").strip()
         intro_head = (req.intro_headline or "").strip()
         if intro_loc or intro_head:
             ov_path = os.path.join(tmp_dir, "intro_overlay.png")
             ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
             draw = ImageDraw.Draw(ov)
-            cy = int(H * 0.48)
-            box_w = int(W * 0.84)
-            band_h = 230 if (intro_loc and intro_head) else 145
-            draw.rounded_rectangle(
-                [((W - box_w) // 2, cy - band_h // 2), ((W + box_w) // 2, cy + band_h // 2)],
-                radius=24,
-                fill=(10, 10, 14, 130),
-                outline=(245, 230, 200, 95),
-                width=2,
-            )
+            # Soft upper gradient scrim instead of bulky center box
+            top_h = int(H * 0.30)
+            for yy in range(top_h):
+                alpha = int(145 * ((1 - yy / top_h) ** 1.4))
+                draw.line([(0, yy), (W, yy)], fill=(8, 8, 12, alpha))
+            top_y = int(H * 0.105)
+            max_tw = int(W * 0.84)
             if intro_loc:
                 loc_txt = "  ".join(list(intro_loc.upper()[:24]))
-                f_loc, tw, _ = _fit_font(draw, loc_txt, 26 if W < H else 30, box_w - 60, bold=True)
-                ly = cy - 66 if intro_head else cy - 16
-                draw.text(((W - tw) // 2, ly), loc_txt, font=f_loc, fill=(245, 224, 180, 245))
-                if intro_head:
-                    draw.line([(W // 2 - 65, cy - 22), (W // 2 + 65, cy - 22)], fill=(245, 224, 180, 170), width=2)
+                f_loc, tw, _ = _fit_font(draw, loc_txt, 24 if W < H else 28, max_tw, bold=True)
+                draw.text(((W - tw) // 2 + 1, top_y + 1), loc_txt, font=f_loc, fill=(0, 0, 0, 140))
+                draw.text(((W - tw) // 2, top_y), loc_txt, font=f_loc, fill=(245, 224, 180, 250))
             if intro_head:
                 h_txt = intro_head[:34]
-                f_head, tw, _ = _fit_font(draw, h_txt, 54 if W < H else 62, box_w - 60, bold=False)
-                hy = cy - 2 if intro_loc else cy - 28
-                draw.text(((W - tw) // 2 + 2, hy + 2), h_txt, font=f_head, fill=(0, 0, 0, 160))
+                f_head, tw, _ = _fit_font(draw, h_txt, 50 if W < H else 58, max_tw, bold=False)
+                hy = top_y + (44 if intro_loc else 0)
+                draw.text(((W - tw) // 2 + 2, hy + 2), h_txt, font=f_head, fill=(0, 0, 0, 175))
                 draw.text(((W - tw) // 2, hy), h_txt, font=f_head, fill=(255, 255, 255, 255))
             ov.save(ov_path)
 
