@@ -2266,10 +2266,11 @@ class AirbnbScrapeRequest(BaseModel):
 class ReelRenderRequest(BaseModel):
     title: Optional[str] = "Airbnb Property Reel"
     items: List[str]
-    sec_per_photo: float = 2.0
+    sec_per_photo: float = 1.8
     aspect: str = "9:16"
-    fit_mode: str = "blur_fit"
+    fit_mode: str = "gimbal_pan"
     demo_watermark: bool = False
+    music_path: Optional[str] = None
 
 
 @app.post("/api/reel/scrape-airbnb")
@@ -2350,6 +2351,28 @@ async def upload_reel_image(req: Request, x_filename: Optional[str] = Header(Non
     return {"ok": True, "image_path": stored_name, "filename": orig_name, "size_kb": round(len(raw) / 1024, 1)}
 
 
+@app.post("/api/reel/upload-music")
+async def upload_reel_music(req: Request, x_filename: Optional[str] = Header(None), user: dict = Depends(require_admin_user)):
+    """Uploads an optional background music track (.mp3/.m4a/.wav) for Photo Reel Maker."""
+    import uuid
+    paths = get_user_paths(user)
+    raw = await req.body()
+    if not raw or len(raw) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Audio must be non-empty and <= 25 MB.")
+    orig_name = os.path.basename((x_filename or "track.mp3").strip())
+    ext = os.path.splitext(orig_name)[1].lower()
+    if ext not in (".mp3", ".m4a", ".wav", ".aac"):
+        ext = ".mp3"
+    safe_base = re.sub(r"[^a-zA-Z0-9_-]", "_", os.path.splitext(orig_name)[0])[:40] or "track"
+    stored_name = f"{uuid.uuid4().hex[:8]}_{safe_base}{ext}"
+    music_dir = os.path.join(paths["user_dir"], "reel_music")
+    os.makedirs(music_dir, exist_ok=True)
+    dst = os.path.join(music_dir, stored_name)
+    with open(dst, "wb") as f:
+        f.write(raw)
+    return {"ok": True, "music_path": stored_name, "filename": orig_name}
+
+
 async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: dict):
     import shutil
     import subprocess
@@ -2387,22 +2410,31 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             raise RuntimeError("No valid photos found to render.")
 
         from PIL import Image, ImageOps
-        sec = max(1.0, min(5.0, float(req.sec_per_photo or 2.0)))
+        sec = max(1.0, min(5.0, float(req.sec_per_photo or 1.8)))
         fps = 30
-        fade_dur = min(0.35, round(sec * 0.25, 2)) if len(local_imgs) > 1 else 0.0
+        fade_dur = min(0.30, round(sec * 0.22, 2)) if len(local_imgs) > 1 else 0.0
         frames = max(30, int(round(sec * fps)))
         W, H = (1920, 1080) if req.aspect == "16:9" else (1080, 1920)
-        fit_mode = req.fit_mode if req.fit_mode in ("blur_fit", "fill_crop") else "blur_fit"
+        fit_mode = req.fit_mode if req.fit_mode in ("gimbal_pan", "fill_crop", "blur_fit") else "gimbal_pan"
+
+        # Validate optional uploaded music track
+        music_file = None
+        if req.music_path:
+            music_root = os.path.realpath(os.path.join(paths["user_dir"], "reel_music"))
+            cand_m = os.path.realpath(os.path.join(music_root, os.path.basename(req.music_path.strip())))
+            if cand_m.startswith(music_root + os.sep) and os.path.isfile(cand_m):
+                music_file = cand_m
 
         PRODUCTION_TASKS[task_id]["progress"] = 40
-        PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, crossfade + smooth zoom)...")
+        PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, {fit_mode})...")
 
         bw, bh = (480, 270) if W > H else (270, 480)
         max_fw, max_fh = (W - 96, H - 96) if W > H else (W - 72, H - 180)
         inputs = []
         filters = []
+        transitions = []
+
         for i, p in enumerate(local_imgs):
-            # Normalize EXIF orientation and read dimensions for aspect-exact supersampled zoompan
             with Image.open(p) as im:
                 im_rot = ImageOps.exif_transpose(im)
                 if im_rot is not im:
@@ -2412,20 +2444,61 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                     ow, oh = im.size
 
             inputs.extend(["-i", p])
-            zoom_expr = f"1+0.05*(on/{frames})" if i % 2 == 0 else f"1.05-0.05*(on/{frames})"
 
-            if fit_mode == "fill_crop":
-                zw, zh = W * 3, H * 3
-                filters.append(
-                    f"[{i}:v]scale={zw}:{zh}:force_original_aspect_ratio=increase,crop={zw}:{zh},setsar=1,"
-                    f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps},"
-                    f"eq=contrast=1.05:saturation=1.08,format=yuv420p,setsar=1,settb=AVTB[v{i}]"
-                )
+            if fit_mode in ("gimbal_pan", "fill_crop"):
+                # Full-bleed edge-to-edge 9:16/16:9 with smooth cosine-eased gimbal pan across the room
+                img_ratio = ow / max(1, oh)
+                out_ratio = W / H
+                cw, ch = W, H
+                if img_ratio >= out_ratio * 1.05:
+                    # Landscape photo -> scale height to H*1.06 so width overflows generously for horizontal gimbal pan
+                    sh = int(round(H * 1.06)) & ~1
+                    sw = max(W + 40, int(round(sh * img_ratio)) & ~1)
+                    max_x = sw - cw
+                    travel = int(min(max_x, W * 0.65))
+                    x0 = (max_x - travel) // 2
+                    y_mid = (sh - ch) // 2
+                    if i % 2 == 0:
+                        x_expr = f"{x0}+{travel}*(0.5-0.5*cos(PI*n/{frames}))"
+                        transitions.append("smoothleft")
+                    else:
+                        x_expr = f"{x0 + travel}-{travel}*(0.5-0.5*cos(PI*n/{frames}))"
+                        transitions.append("smoothright")
+                    filters.append(
+                        f"[{i}:v]scale={sw}:{sh}:flags=lanczos,setsar=1,"
+                        f"loop=loop={frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
+                        f"crop=w={cw}:h={ch}:x='{x_expr}':y='{y_mid}',"
+                        f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
+                        f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
+                    )
+                else:
+                    # Portrait / square photo -> scale width to W*1.08 for smooth vertical gimbal tilt
+                    sw = int(round(W * 1.08)) & ~1
+                    sh = max(H + 40, int(round(sw / max(0.1, img_ratio))) & ~1)
+                    max_y = sh - ch
+                    travel = int(min(max_y, H * 0.35))
+                    y0 = (max_y - travel) // 2
+                    x_mid = (sw - cw) // 2
+                    y_expr = (
+                        f"{y0}+{travel}*(0.5-0.5*cos(PI*n/{frames}))"
+                        if i % 2 == 0
+                        else f"{y0 + travel}-{travel}*(0.5-0.5*cos(PI*n/{frames}))"
+                    )
+                    transitions.append("fade")
+                    filters.append(
+                        f"[{i}:v]scale={sw}:{sh}:flags=lanczos,setsar=1,"
+                        f"loop=loop={frames - 1}:size=1:start=0,setpts=N/({fps}*TB),"
+                        f"crop=w={cw}:h={ch}:x='{x_mid}':y='{y_expr}',"
+                        f"eq=contrast=1.06:saturation=1.10:brightness=0.01,vignette=PI/6,"
+                        f"format=yuv420p,setsar=1,settb=AVTB,fps={fps}[v{i}]"
+                    )
             else:
+                zoom_expr = f"1+0.05*(on/{frames})" if i % 2 == 0 else f"1.05-0.05*(on/{frames})"
                 scale_fit = min(max_fw / max(1, ow), max_fh / max(1, oh))
                 fw = max(2, int(round(ow * scale_fit)) & ~1)
                 fh = max(2, int(round(oh * scale_fit)) & ~1)
                 zw, zh = fw * 3, fh * 3
+                transitions.append("fade")
                 filters.append(
                     f"[{i}:v]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},"
                     f"boxblur=8:2,eq=brightness=-0.22:saturation=1.1,scale={W}:{H}:flags=bilinear,setsar=1,"
@@ -2443,7 +2516,8 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             for i in range(1, len(local_imgs)):
                 offset = round(i * (sec - fade_dur), 3)
                 out_lbl = f"[xf{i}]" if i < len(local_imgs) - 1 else "[vxf]"
-                filters.append(f"{prev_label}[v{i}]xfade=transition=fade:duration={fade_dur}:offset={offset}{out_lbl}")
+                tr_name = transitions[i - 1] if i - 1 < len(transitions) else "fade"
+                filters.append(f"{prev_label}[v{i}]xfade=transition={tr_name}:duration={fade_dur}:offset={offset}{out_lbl}")
                 prev_label = out_lbl
             last_label = "[vxf]"
 
@@ -2455,6 +2529,15 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
         else:
             map_label = last_label
 
+        total_dur = max(1.0, len(local_imgs) * sec - max(0, len(local_imgs) - 1) * fade_dur)
+        audio_args = []
+        if music_file:
+            audio_idx = len(local_imgs)
+            inputs.extend(["-stream_loop", "-1", "-i", music_file])
+            fade_start = max(0.1, round(total_dur - 1.5, 2))
+            filters.append(f"[{audio_idx}:a]atrim=duration={total_dur:.2f},afade=t=in:st=0:d=0.5,afade=t=out:st={fade_start}:d=1.5[aout]")
+            audio_args = ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k", "-shortest"]
+
         reel_id = sanitize_short_id(f"REEL_{int(time.time())}")
         target_dir = os.path.join(paths["videos_dir"], reel_id)
         os.makedirs(target_dir, exist_ok=True)
@@ -2465,6 +2548,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
             *inputs,
             "-filter_complex", ";".join(filters),
             "-map", map_label,
+            *audio_args,
             "-map_metadata", "-1",
             "-c:v", "libx264",
             "-preset", "veryfast",

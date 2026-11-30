@@ -23,9 +23,11 @@ export default function ReelMakerPage() {
 
   const [title, setTitle] = useState('Property Reel');
   const [aspect, setAspect] = useState('9:16');
-  const [fitMode, setFitMode] = useState('blur_fit');
-  const [secPerPhoto, setSecPerPhoto] = useState(2.0);
+  const [fitMode, setFitMode] = useState('gimbal_pan');
+  const [secPerPhoto, setSecPerPhoto] = useState(1.8);
   const [demoWatermark, setDemoWatermark] = useState(false);
+  const [musicTrack, setMusicTrack] = useState(null); // { path, name }
+  const [uploadingMusic, setUploadingMusic] = useState(false);
 
   const [rendering, setRendering] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
@@ -152,6 +154,26 @@ export default function ReelMakerPage() {
     });
   };
 
+  const handleUploadMusic = async (file) => {
+    if (!file) return;
+    setUploadingMusic(true);
+    try {
+      const res = await authFetch('/api/reel/upload-music', {
+        method: 'POST',
+        headers: { 'X-Filename': file.name },
+        body: file
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      setMusicTrack({ path: data.music_path, name: data.filename });
+      showToast(`Music loaded: ${data.filename}`, 'success');
+    } catch (err) {
+      showToast(`Music upload failed: ${err.message}`, 'error');
+    } finally {
+      setUploadingMusic(false);
+    }
+  };
+
   const handleRender = async () => {
     if (!reelItems.length) {
       showToast('Add at least 1 photo first.', 'error');
@@ -170,7 +192,8 @@ export default function ReelMakerPage() {
           sec_per_photo: secPerPhoto,
           aspect,
           fit_mode: fitMode,
-          demo_watermark: demoWatermark
+          demo_watermark: demoWatermark,
+          music_path: musicTrack?.path || null
         })
       });
       const data = await res.json();
@@ -503,8 +526,8 @@ export default function ReelMakerPage() {
               onChange={(e) => setFitMode(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
             >
-              <option value="blur_fit">Blur-Fit (Full Room)</option>
-              <option value="fill_crop">Fill Screen (Zoom Crop)</option>
+              <option value="gimbal_pan">Full-Bleed Gimbal Pan (Best)</option>
+              <option value="blur_fit">Blur-Fit (Framed Card)</option>
             </select>
           </div>
 
@@ -516,9 +539,9 @@ export default function ReelMakerPage() {
               className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white"
             >
               <option value={1.5}>1.5s (Fast)</option>
-              <option value={2.0}>2.0s (Standard)</option>
-              <option value={2.5}>2.5s (Relaxed)</option>
-              <option value={3.0}>3.0s (Slow)</option>
+              <option value={1.8}>1.8s (Agency Reel)</option>
+              <option value={2.2}>2.2s (Relaxed)</option>
+              <option value={2.8}>2.8s (Slow)</option>
             </select>
           </div>
 
@@ -534,9 +557,32 @@ export default function ReelMakerPage() {
         </div>
 
         <div className="flex items-center justify-between flex-wrap gap-3 pt-2">
-          <span className="text-xs text-slate-400 font-mono">
-            Silent MP4 • Smooth Ken Burns motion • No voiceover • No captions
-          </span>
+          <div className="flex items-center flex-wrap gap-2">
+            <label className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer transition">
+              <Upload className="w-3.5 h-3.5 text-cyan-400" />
+              <span>{uploadingMusic ? 'Uploading...' : musicTrack ? `🎵 ${musicTrack.name}` : '+ Add Music (.mp3, optional)'}</span>
+              <input
+                type="file"
+                accept="audio/mpeg,audio/mp4,audio/wav,.mp3,.m4a,.wav"
+                disabled={uploadingMusic || rendering}
+                onChange={(e) => {
+                  handleUploadMusic(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
+            {musicTrack && (
+              <button
+                type="button"
+                onClick={() => setMusicTrack(null)}
+                className="p-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-400 hover:text-red-400"
+                title="Remove music"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
           <button
             type="button"
             disabled={rendering || !reelItems.length}
