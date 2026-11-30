@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Sliders, Sparkles, RefreshCw, Play, Layers, Check, Trash2, Volume2, Square } from 'lucide-react';
+import { Sliders, Sparkles, RefreshCw, Play, Layers, Check, Trash2, Volume2, Square, GripVertical, Upload, Film, X, ArrowUp, ArrowDown } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
 export default function StudioPage() {
@@ -14,17 +14,21 @@ export default function StudioPage() {
     studioComment, setStudioComment,
     visualMode, setVisualMode,
     studioSearchTags, setStudioSearchTags,
-    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip, moveCustomClip,
+    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip, clearCustomClips, reorderCustomClips,
     isProducing, seriesTasks, handleStartProduction,
     taskStatus, generatingIdea, autoGenerateAndFillStudio,
     videos, setPreviewVideo, handleDeleteVideo, usage
   } = useApp();
 
   const isGta = usage?.studio_mode === 'gta';
+  const hasCustomClips = (studioCustomClips?.length || 0) > 0;
 
   const navigate = useNavigate();
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const voiceAudioRef = useRef(null);
+  const [dragClipIdx, setDragClipIdx] = useState(null);
+  const [dragOverIdx, setDragOverIdx] = useState(null);
+  const [dropzoneActive, setDropzoneActive] = useState(false);
 
   const handleToggleVoicePreview = async () => {
     if (previewingVoice && voiceAudioRef.current) {
@@ -150,109 +154,255 @@ export default function StudioPage() {
           />
         </div>
 
-        {/* Visual Engine Mode */}
-        <div className="space-y-2">
-          <label className="text-xs font-mono uppercase text-slate-400">Visual Engine & Retention Mode</label>
-          <div className={`grid grid-cols-1 gap-2.5 ${isGta ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
-            <button
-              type="button"
-              onClick={() => setVisualMode('cinematic_cuts')}
-              className={`p-3 rounded-xl border text-left transition flex flex-col justify-between ${
-                visualMode === 'cinematic_cuts'
-                  ? 'bg-violet-950/40 border-violet-500 text-white'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
-              }`}
-            >
-              <div className="font-bold text-xs flex items-center space-x-1.5 text-white">
-                <span>🎬</span>
-                <span>{isGta ? 'News Media Cuts' : 'Cinematic Cuts'}</span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-1">
-                {isGta
-                  ? 'Scraped article images & videos (Ken Burns Cinema Frame)'
-                  : 'Dynamic stock cuts (8-10 scenes) with no-repeat tracking'}
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setVisualMode('parkour_brainrot')}
-              className={`p-3 rounded-xl border text-left transition flex flex-col justify-between ${
-                visualMode === 'parkour_brainrot'
-                  ? 'bg-emerald-950/40 border-emerald-500 text-white shadow-lg shadow-emerald-500/10'
-                  : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
-              }`}
-            >
-              <div className="font-bold text-xs flex items-center space-x-1.5 text-emerald-400">
-                <span>🎮</span>
-                <span>{isGta ? 'Server Gameplay Cuts' : 'Minecraft Parkour'}</span>
-              </div>
-              <p className="text-[11px] text-slate-400 mt-1">
-                {isGta
-                  ? '8-cut local GTA gameplay & trailer loop (Cinema Frame)'
-                  : 'Hypnotic vertical parkour loop (100%+ retention, 3s render)'}
-              </p>
-            </button>
-
-            {!isGta && (
+        {/* Visual Engine Mode (hidden when custom Flow/Veo scenes are uploaded) */}
+        {!hasCustomClips && (
+          <div className="space-y-2">
+            <label className="text-xs font-mono uppercase text-slate-400">Visual Engine & Retention Mode</label>
+            <div className={`grid grid-cols-1 gap-2.5 ${isGta ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
               <button
                 type="button"
-                onClick={() => setVisualMode('split_retention')}
+                onClick={() => setVisualMode('cinematic_cuts')}
                 className={`p-3 rounded-xl border text-left transition flex flex-col justify-between ${
-                  visualMode === 'split_retention'
-                    ? 'bg-cyan-950/40 border-cyan-500 text-white shadow-lg shadow-cyan-500/10'
+                  visualMode === 'cinematic_cuts'
+                    ? 'bg-violet-950/40 border-violet-500 text-white'
                     : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
                 }`}
               >
-                <div className="font-bold text-xs flex items-center space-x-1.5 text-cyan-400">
-                  <span>⚡</span>
-                  <span>Split-Screen Retention</span>
+                <div className="font-bold text-xs flex items-center space-x-1.5 text-white">
+                  <span>🎬</span>
+                  <span>{isGta ? 'News Media Cuts' : 'Cinematic Cuts'}</span>
                 </div>
-                <p className="text-[11px] text-slate-400 mt-1">50/50: Story scenes top, hypnotic parkour bottom</p>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  {isGta
+                    ? 'Scraped article images & videos (Ken Burns Cinema Frame)'
+                    : 'Dynamic stock cuts (8-10 scenes) with no-repeat tracking'}
+                </p>
               </button>
-            )}
-          </div>
-        </div>
 
-        {visualMode !== 'parkour_brainrot' && (
-          <div className="p-3.5 rounded-xl bg-slate-900/70 border border-slate-800/90 space-y-2">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div>
-                <span className="text-xs font-bold text-cyan-300">✨ Custom Google Flow / Veo Scenes (Combined in Order)</span>
-                <p className="text-[11px] text-slate-400">Upload your scenes in order — skips Pixabay/stock B-roll and adds your voiceover + captions.</p>
-              </div>
-              <label className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/40 text-cyan-300 text-xs font-bold cursor-pointer transition">
-                {uploadingCustomClip ? 'Uploading...' : '+ Upload MP4 Scenes'}
-                <input
-                  type="file"
-                  accept="video/mp4,video/quicktime,video/webm"
-                  multiple
-                  disabled={uploadingCustomClip || isProducing}
-                  onChange={(e) => {
-                    handleUploadCustomClips(e.target.files);
-                    e.target.value = '';
-                  }}
-                  className="hidden"
-                />
-              </label>
+              <button
+                type="button"
+                onClick={() => setVisualMode('parkour_brainrot')}
+                className={`p-3 rounded-xl border text-left transition flex flex-col justify-between ${
+                  visualMode === 'parkour_brainrot'
+                    ? 'bg-emerald-950/40 border-emerald-500 text-white shadow-lg shadow-emerald-500/10'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                }`}
+              >
+                <div className="font-bold text-xs flex items-center space-x-1.5 text-emerald-400">
+                  <span>🎮</span>
+                  <span>{isGta ? 'Server Gameplay Cuts' : 'Minecraft Parkour'}</span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  {isGta
+                    ? '8-cut local GTA gameplay & trailer loop (Cinema Frame)'
+                    : 'Hypnotic vertical parkour loop (100%+ retention, 3s render)'}
+                </p>
+              </button>
+
+              {!isGta && (
+                <button
+                  type="button"
+                  onClick={() => setVisualMode('split_retention')}
+                  className={`p-3 rounded-xl border text-left transition flex flex-col justify-between ${
+                    visualMode === 'split_retention'
+                      ? 'bg-cyan-950/40 border-cyan-500 text-white shadow-lg shadow-cyan-500/10'
+                      : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="font-bold text-xs flex items-center space-x-1.5 text-cyan-400">
+                    <span>⚡</span>
+                    <span>Split-Screen Retention</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">50/50: Story scenes top, hypnotic parkour bottom</p>
+                </button>
+              )}
             </div>
-            {studioCustomClips?.length > 0 && (
-              <div className="flex flex-wrap gap-2 pt-1">
-                {studioCustomClips.map((c, idx) => (
-                  <span key={c.path} className="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-800 border border-cyan-500/30 text-xs text-slate-200 font-mono">
-                    <span className="text-cyan-400 font-bold">#{idx + 1}</span>
-                    <span className="truncate max-w-[150px]">{c.name}</span>
-                    <span className="text-slate-500">({c.size_mb}MB)</span>
-                    {idx > 0 && (
-                      <button type="button" onClick={() => moveCustomClip(idx, -1)} className="text-slate-400 hover:text-cyan-300 font-bold px-0.5" title="Move earlier">←</button>
-                    )}
-                    {idx < studioCustomClips.length - 1 && (
-                      <button type="button" onClick={() => moveCustomClip(idx, 1)} className="text-slate-400 hover:text-cyan-300 font-bold px-0.5" title="Move later">→</button>
-                    )}
-                    <button type="button" onClick={() => removeCustomClip(c.path)} className="text-red-400 hover:text-red-300 font-bold ml-1">×</button>
-                  </span>
-                ))}
+          </div>
+        )}
+
+        {(visualMode !== 'parkour_brainrot' || hasCustomClips) && !isGta && (
+          <div
+            onDragOver={(e) => {
+              if (e.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault();
+                setDropzoneActive(true);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) setDropzoneActive(false);
+            }}
+            onDrop={(e) => {
+              if (e.dataTransfer?.files?.length) {
+                e.preventDefault();
+                setDropzoneActive(false);
+                if (!uploadingCustomClip && !isProducing) handleUploadCustomClips(e.dataTransfer.files);
+              }
+            }}
+            className={`p-4 rounded-2xl border transition-all space-y-3 ${
+              dropzoneActive
+                ? 'bg-cyan-950/40 border-cyan-400 ring-2 ring-cyan-500/30'
+                : 'bg-gradient-to-br from-slate-900/90 via-slate-900/75 to-cyan-950/20 border-slate-800'
+            }`}
+          >
+            <div className="flex items-start sm:items-center justify-between flex-wrap gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center space-x-2">
+                  <Sparkles className="w-4 h-4 text-cyan-400" />
+                  <span className="text-xs font-bold text-white tracking-wide">Custom Google Flow / Veo Scenes</span>
+                  {hasCustomClips && (
+                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-[10px] font-mono text-cyan-300">
+                      {studioCustomClips.length} scenes • Stock B-roll skipped
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  {hasCustomClips
+                    ? 'Drag rows to set scene order (#1 plays first). Combined cleanly with your AI voiceover & captions.'
+                    : 'Drop .mp4/.mov scenes here or upload — replaces stock B-roll automatically.'}
+                </p>
               </div>
+
+              <div className="flex items-center space-x-2">
+                {hasCustomClips && (
+                  <button
+                    type="button"
+                    disabled={uploadingCustomClip || isProducing}
+                    onClick={clearCustomClips}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800/80 hover:bg-red-950/50 border border-slate-700 hover:border-red-500/40 text-slate-400 hover:text-red-300 text-xs transition"
+                  >
+                    Clear All
+                  </button>
+                )}
+                <label className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-bold cursor-pointer transition">
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingCustomClip ? 'Uploading...' : '+ Upload Scenes'}</span>
+                  <input
+                    type="file"
+                    accept="video/mp4,video/quicktime,video/webm"
+                    multiple
+                    disabled={uploadingCustomClip || isProducing}
+                    onChange={(e) => {
+                      handleUploadCustomClips(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {hasCustomClips && (
+              <>
+                <div className="flex items-center justify-between flex-wrap gap-2 px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                  <span className="text-[11px] font-mono uppercase text-slate-400">Scene Layout</span>
+                  <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setVisualMode('cinematic_cuts')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                        visualMode !== 'split_retention'
+                          ? 'bg-violet-600 text-white shadow'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      🎬 Fullscreen Scenes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisualMode('split_retention')}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                        visualMode === 'split_retention'
+                          ? 'bg-cyan-600 text-white shadow'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      ⚡ Top Scenes + Parkour Bottom
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  {studioCustomClips.map((c, idx) => {
+                    const isDragging = dragClipIdx === idx;
+                    const isDragTarget = dragOverIdx === idx && dragClipIdx !== null && dragClipIdx !== idx;
+                    return (
+                      <div
+                        key={c.path}
+                        draggable={!isProducing}
+                        onDragStart={(e) => {
+                          setDragClipIdx(idx);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', String(idx));
+                        }}
+                        onDragOver={(e) => {
+                          if (dragClipIdx === null) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dragOverIdx !== idx) setDragOverIdx(idx);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragClipIdx !== null && dragClipIdx !== idx) {
+                            reorderCustomClips(dragClipIdx, idx);
+                          }
+                          setDragClipIdx(null);
+                          setDragOverIdx(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragClipIdx(null);
+                          setDragOverIdx(null);
+                        }}
+                        className={`group flex items-center justify-between gap-2 px-3 py-2 rounded-xl border transition select-none cursor-grab active:cursor-grabbing ${
+                          isDragTarget
+                            ? 'bg-cyan-950/50 border-cyan-400 ring-1 ring-cyan-400/50'
+                            : isDragging
+                            ? 'bg-slate-800/40 border-cyan-500/40 opacity-50'
+                            : 'bg-slate-950/70 border-slate-800 hover:border-cyan-500/35'
+                        }`}
+                      >
+                        <div className="flex items-center space-x-2.5 min-w-0">
+                          <GripVertical className="w-4 h-4 text-slate-600 group-hover:text-cyan-400 shrink-0" />
+                          <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-mono text-[11px] font-bold shrink-0">
+                            #{String(idx + 1).padStart(2, '0')}
+                          </span>
+                          <Film className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                          <span className="text-xs text-slate-200 font-medium truncate">{c.name}</span>
+                          <span className="text-[11px] font-mono text-slate-500 shrink-0">{c.size_mb} MB</span>
+                        </div>
+
+                        <div className="flex items-center space-x-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => reorderCustomClips(idx, idx - 1)}
+                            className="p-1 rounded-md text-slate-400 hover:text-cyan-300 hover:bg-slate-800 disabled:opacity-25 disabled:pointer-events-none transition"
+                            title="Move up"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === studioCustomClips.length - 1}
+                            onClick={() => reorderCustomClips(idx, idx + 1)}
+                            className="p-1 rounded-md text-slate-400 hover:text-cyan-300 hover:bg-slate-800 disabled:opacity-25 disabled:pointer-events-none transition"
+                            title="Move down"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeCustomClip(c.path)}
+                            className="p-1 rounded-md text-slate-500 hover:text-red-400 hover:bg-red-950/40 transition"
+                            title="Remove scene"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         )}
@@ -260,14 +410,18 @@ export default function StudioPage() {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-1.5">
             <label className="text-xs font-mono uppercase text-slate-400">
-              {visualMode === 'parkour_brainrot' ? 'Gameplay Tags (Bypassed for Local Parkour)' : 'Footage Keywords (Comma separated)'}
+              {hasCustomClips
+                ? 'Footage Keywords (Skipped — Using Custom Scenes)'
+                : visualMode === 'parkour_brainrot'
+                ? 'Gameplay Tags (Bypassed for Local Parkour)'
+                : 'Footage Keywords (Comma separated)'}
             </label>
             <input
               type="text"
               value={studioKeywords}
               onChange={(e) => setStudioKeywords(e.target.value)}
               placeholder={isGta ? "e.g. gta 6, vice city, leonida, gameplay" : "e.g. dark city, robot, thinking, emergency, crowd"}
-              disabled={visualMode === 'parkour_brainrot'}
+              disabled={visualMode === 'parkour_brainrot' || hasCustomClips}
               className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 focus:border-violet-500 outline-none text-sm text-white font-mono disabled:opacity-40"
             />
           </div>

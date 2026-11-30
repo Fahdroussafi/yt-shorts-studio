@@ -780,12 +780,16 @@ export function AppProvider({ children }) {
   };
 
   const handleUploadCustomClips = async (fileList) => {
-    const files = Array.from(fileList || []).slice(0, 16);
-    if (!files.length) return;
+    const allowed = Array.from(fileList || []).filter((f) => /\.(mp4|mov|webm)$/i.test(f.name || '')).slice(0, 16);
+    if (!allowed.length) {
+      if ((fileList || []).length) showToast('Only .mp4, .mov, .webm scenes are supported.', 'error');
+      return;
+    }
+    if (visualMode === 'parkour_brainrot') setVisualMode('cinematic_cuts');
     setUploadingCustomClip(true);
     try {
       const uploaded = [];
-      for (const file of files) {
+      for (const file of allowed) {
         const res = await authFetch('/api/clips/upload', {
           method: 'POST',
           headers: { 'X-Filename': file.name },
@@ -796,7 +800,7 @@ export function AppProvider({ children }) {
         uploaded.push({ name: data.filename, path: data.clip_path, size_mb: data.size_mb });
       }
       setStudioCustomClips((prev) => [...prev, ...uploaded].slice(0, 16));
-      showToast(`Uploaded ${uploaded.length} custom Flow/Veo clip(s)!`, 'success');
+      showToast(`Uploaded ${uploaded.length} custom scene(s)!`, 'success');
     } catch (e) {
       showToast(`Clip upload error: ${e.message}`, 'error');
     } finally {
@@ -808,12 +812,14 @@ export function AppProvider({ children }) {
     setStudioCustomClips((prev) => prev.filter((c) => c.path !== clipPath));
   };
 
-  const moveCustomClip = (idx, dir) => {
+  const clearCustomClips = () => setStudioCustomClips([]);
+
+  const reorderCustomClips = (fromIdx, toIdx) => {
     setStudioCustomClips((prev) => {
-      const next = idx + dir;
-      if (next < 0 || next >= prev.length) return prev;
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length) return prev;
       const copy = [...prev];
-      [copy[idx], copy[next]] = [copy[next], copy[idx]];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
       return copy;
     });
   };
@@ -1023,7 +1029,7 @@ export function AppProvider({ children }) {
     studioComment, setStudioComment,
     visualMode, setVisualMode,
     studioSearchTags, setStudioSearchTags,
-    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip, moveCustomClip,
+    studioCustomClips, uploadingCustomClip, handleUploadCustomClips, removeCustomClip, clearCustomClips, reorderCustomClips,
     activeTaskId, taskStatus, isProducing, pendingTaskQueue, seriesTasks, handleStartProduction, handleStartGuideProduction,
     dispatchVideoId, setDispatchVideoId,
     dispatchMode, setDispatchMode,
