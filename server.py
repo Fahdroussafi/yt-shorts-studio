@@ -2395,10 +2395,12 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
         PRODUCTION_TASKS[task_id]["progress"] = 40
         PRODUCTION_TASKS[task_id]["log"].append(f"[2/3] Rendering {len(local_imgs)} scenes ({sec:.1f}s each, {W}x{H}, silent)...")
 
+        bw, bh = (480, 270) if W > H else (270, 480)
         inputs = []
         filters = []
         for i, p in enumerate(local_imgs):
-            inputs.extend(["-loop", "1", "-t", f"{sec:.2f}", "-i", p])
+            # Single-frame input: zoompan generates exact `frames` (d=frames), NOT frames * loop_frames
+            inputs.extend(["-i", p])
             if fit_mode == "fill_crop":
                 filters.append(
                     f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,"
@@ -2406,7 +2408,7 @@ async def _run_photo_reel_render(task_id: str, req: ReelRenderRequest, paths: di
                 )
             else:
                 filters.append(
-                    f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=22:2,setsar=1[bg{i}];"
+                    f"[{i}:v]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=6:2,scale={W}:{H}:flags=bilinear,setsar=1[bg{i}];"
                     f"[{i}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,setsar=1[fg{i}];"
                     f"[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2,"
                     f"zoompan=z='min(zoom+0.0008,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}[v{i}]"
