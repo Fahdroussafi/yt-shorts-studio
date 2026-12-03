@@ -333,7 +333,9 @@ export default function OverviewPage() {
                             <div className="flex items-center justify-between text-xs mb-1 font-mono">
                               <span className="font-bold text-white">{item.views.toLocaleString()} views</span>
                               <span className="text-[10px] text-slate-400">
-                                {isBreakout ? '🚀 Breakout' : isHighVelocity ? '🔥 Velocity' : isMotion ? 'Motion HD' : 'Static'}
+                                {item.avg_view_pct != null
+                                  ? `${item.avg_view_pct}% ret • ${item.avg_view_sec || 0}s${item.subs_gained > 0 ? ` • +${item.subs_gained} sub` : ''}`
+                                  : isBreakout ? '🚀 Breakout' : isHighVelocity ? '🔥 Velocity' : isMotion ? 'Motion HD' : 'Static'}
                               </span>
                             </div>
                             <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">

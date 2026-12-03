@@ -449,7 +449,7 @@ def get_auth_url_for_client(client_id: str, redirect_uri: str = DEFAULT_REDIRECT
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+        "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly",
         "access_type": "offline",
         "prompt": "consent"
     }
@@ -698,8 +698,9 @@ def sync_channel_live_feed(paths: dict, channel_handle: str, force: bool = False
         print(f"Warning: Channel live scrape failed: {e}")
         return {"status": "error", "error": str(e)}
 
-    # Refine views with exact unrounded counts from player API for rounded items (e.g. 1.2K -> 1228)
-    items_to_refine = [vid for vid, it in discovered_live.items() if ("k" in it["views_display"].lower() or "m" in it["views_display"].lower())]
+    # Only scrape Innertube/watch HTML for rounded counts when user has NO OAuth token
+    has_oauth = bool(paths.get("token_file") and os.path.exists(paths["token_file"]))
+    items_to_refine = [] if has_oauth else [vid for vid, it in discovered_live.items() if ("k" in it["views_display"].lower() or "m" in it["views_display"].lower())]
     if items_to_refine:
         from concurrent.futures import ThreadPoolExecutor
         def _fetch_one(vid):
@@ -715,8 +716,9 @@ def sync_channel_live_feed(paths: dict, channel_handle: str, force: bool = False
     from datetime import datetime, timezone
     now_utc = datetime.now(timezone.utc)
 
-    # 0. If user has OAuth token with youtube.readonly, query official YouTube API for exact status, publishAt, and statistics
+    # 0. If user has OAuth token with youtube.readonly / yt-analytics.readonly, query official YouTube Data API v3 + Analytics API v2
     oauth_video_data = {}
+    yt_analytics_data = {}
     token_file = paths.get("token_file")
     if token_file and os.path.exists(token_file):
         try:
@@ -746,6 +748,33 @@ def sync_channel_live_feed(paths: dict, channel_handle: str, force: bool = False
                         ).execute()
                         for v_item in resp.get("items", []):
                             oauth_video_data[v_item["id"]] = v_item
+
+                    try:
+                        yt_analytics = build("youtubeAnalytics", "v2", credentials=creds)
+                        end_date = now_utc.strftime("%Y-%m-%d")
+                        for i in range(0, len(all_yt_ids), 200):
+                            batch_ids = all_yt_ids[i:i+200]
+                            aresp = yt_analytics.reports().query(
+                                ids="channel==MINE",
+                                startDate="2024-01-01",
+                                endDate=end_date,
+                                metrics="views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,shares,subscribersGained",
+                                dimensions="video",
+                                filters=f"video=={','.join(batch_ids)}",
+                            ).execute()
+                            for row in aresp.get("rows", []):
+                                if not row:
+                                    continue
+                                yt_analytics_data[row[0]] = {
+                                    "views": int(row[1] or 0),
+                                    "watch_mins": round(float(row[2] or 0), 1),
+                                    "avg_view_sec": int(round(float(row[3] or 0))),
+                                    "avg_view_pct": round(float(row[4] or 0), 1),
+                                    "shares": int(row[7] or 0),
+                                    "subs_gained": int(row[8] or 0),
+                                }
+                    except Exception as ae:
+                        print(f"[Info] YouTube Analytics API v2 unavailable/skipped: {ae}")
         except Exception as e:
             print(f"[Warning] OAuth YouTube API sync error: {e}")
 
@@ -786,15 +815,21 @@ def sync_channel_live_feed(paths: dict, channel_handle: str, force: bool = False
                     discovered_live[yt_id]["views"] = exact_v
                     discovered_live[yt_id]["views_display"] = f"{exact_v:,} views"
                     discovered_live[yt_id]["title"] = api_title
+                prev_entry = stats_cache.get(short_key, {})
+                ana = yt_analytics_data.get(yt_id, {})
                 stats_cache[short_key] = {
                     "views": exact_v,
                     "views_display": f"{exact_v:,} views",
                     "title": api_title,
                     "likes": exact_l,
+                    "avg_view_pct": ana.get("avg_view_pct", prev_entry.get("avg_view_pct")),
+                    "avg_view_sec": ana.get("avg_view_sec", prev_entry.get("avg_view_sec")),
+                    "watch_mins": ana.get("watch_mins", prev_entry.get("watch_mins")),
+                    "shares": ana.get("shares", prev_entry.get("shares")),
+                    "subs_gained": ana.get("subs_gained", prev_entry.get("subs_gained")),
                     "last_synced": now
                 }
-
-        if yt_id in discovered_live:
+        elif yt_id in discovered_live:
             item = discovered_live[yt_id]
             info["default_status"] = "LIVE"
             stats_cache[short_key] = {
